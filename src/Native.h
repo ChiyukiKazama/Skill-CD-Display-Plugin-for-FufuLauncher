@@ -12,6 +12,9 @@ namespace Patterns
         size_t AvatarGuid;
         uintptr_t AvatarEntityType;
         size_t VTable;
+        size_t SkillConfig;
+        size_t SpecialEnergyType;
+        size_t OtherSpecialEnergyType;
     };
     struct SkillCooldownProfile
     {
@@ -60,15 +63,21 @@ namespace Patterns
         Method SetAlignment;
         Method SetRaycast;
         Method SetActive;
+        Method GetBurstEnergy;
+        Method GetChildImages;
+        Method SetAsLastSibling;
+        Method GetImageDrawingDimensions;
+        Method SetMaskReverse;
+        Method GetFightProp;
     };
 
-    // Match the executable name and PE fingerprint, then verify all 38
+    // Match the executable name and PE fingerprint, then verify all native
     // entries before installing any hooks or reading managed fields.
     // dump72.cs plus the local 7.2.0 YuanShen.exe; native icalls and global
     // references were resolved from that binary, not copied from 7.1 wrappers.
     inline constexpr SkillCooldownProfile SkillCooldownCN72{
         "CN 7.2", L"YuanShen.exe", 0x6AD886FB, 0x1B65F000, 0x5B26080, 0x5887350,
-        {0x420, 0x240, 0x560, 0x5898D98, 0xD0},
+        {0x420, 0x240, 0x560, 0x5898D98, 0xD0, 0x10, 0x90, 0x50},
         {0x19C21C90, "56 48 83 EC 20 48 85 C9 74 17 48 89 CE E8 3E 4B 09 E8 48 89 F1 89 C2 48 83 C4 20 5E E9 3F DF 90"}, // StringNew
         {0x1197E680, "41 57 41 56 56 57 55 53 48 83 EC 28 41 89 D7 48 89 CF 80 3D 8B 07 ED F3 00 0F 85 19 02 00 00 48"}, // SetupCharges
         {0x1463E80, "40 53 48 83 EC 20 48 8B D9 48 85 C9 0F 84 85 00 00 00 E8 C9 7F FF FF 48 85 C0 74 7B 48 8B 40 40"}, // GameObjectTransform
@@ -107,12 +116,18 @@ namespace Patterns
         {0x11CC3270, "39 91 F0 00 00 00 75 01 C3 89 91 F0 00 00 00 E9 1C DA FF FF 66 66 66 2E 0F 1F 84 00 00 00 00 00"}, // SetAlignment
         {0x1A310570, "88 51 34 C3 66 66 66 2E 0F 1F 84 00 00 00 00 00 0F B6 41 50 C3 66 66 2E 0F 1F 84 00 00 00 00 00"}, // SetRaycast
         {0x1463FC0, "48 89 5C 24 08 57 48 83 EC 20 0F B6 FA 48 8B D9 48 85 C9 74 22 E8 86 7E FF FF 48 85 C0 74 18 40"}, // SetActive
+        {0x1344F480, "56 48 83 EC 60 0F 29 74 24 50 48 89 CE 80 3D AB 43 3D F2 00 0F 85 8A 00 00 00 48 8B 86 80 01 00"}, // GetBurstEnergy
+        {0x1A20F2D0, "48 83 EC 38 44 88 44 24 20 48 C7 44 24 30 00 00 00 00 C6 44 24 28 00 45 31 C0 41 B1 01 E8 6E 49"}, // GetChildImages
+        {0x1448C30, "40 53 48 83 EC 20 48 8B D9 48 85 C9 74 1F E8 1D 32 01 00 48 85 C0 74 15 41 B0 01 BA FF FF FF 7F"}, // SetAsLastSibling
+        {0x1A32B0D0, "41 56 56 57 55 53 48 81 EC B0 00 00 00 44 0F 29 AC 24 A0 00 00 00 44 0F 29 A4 24 90 00 00 00 44"}, // GetImageDrawingDimensions
+        {0x1A335C60, "56 48 83 EC 20 48 89 CE 48 83 C1 69 45 31 C0 45 31 C9 E8 C9 5D 5B FA 84 C0 74 07 C6 86 30 01 00"}, // SetMaskReverse
+        {0x10854240, "48 81 EC 58 01 00 00 41 89 D0 48 89 CA 80 3D A3 B7 FD F4 00 0F 85 9C 06 00 00 48 8B 92 80 01 00"}, // GetFightProp
     };
 
     // International 7.2.0: verified against the local os72.exe sample.
     inline constexpr SkillCooldownProfile SkillCooldownOS72{
         "OS 7.2", L"GenshinImpact.exe", 0x6AD8992C, 0x1B690000, 0x5B26A40, 0x58872F8,
-        {0x348, 0x280, 0x558, 0x5898D30, 0xD0},
+        {0x348, 0x280, 0x558, 0x5898D30, 0xD0, 0x20, 0x9C, 0x90},
         {0x19C54AD0, "56 48 83 EC 20 48 85 C9 74 17 48 89 CE E8 FE 2C 06 E8 48 89 F1 89 C2 48 83 C4 20 5E E9 7F BF 8D"}, // StringNew
         {0x11988CB0, "41 57 41 56 56 57 55 53 48 83 EC 28 41 89 D7 48 89 CF 80 3D 71 ED E8 F3 00 0F 85 1A 02 00 00 48"}, // SetupCharges
         {0x1464E80, "40 53 48 83 EC 20 48 8B D9 48 85 C9 0F 84 85 00 00 00 E8 C9 7F FF FF 48 85 C0 74 7B 48 8B 40 40"}, // GameObjectTransform
@@ -151,6 +166,12 @@ namespace Patterns
         {0x11CCECF0, "39 91 F0 00 00 00 75 01 C3 89 91 F0 00 00 00 E9 2C E2 FF FF 66 66 66 2E 0F 1F 84 00 00 00 00 00"}, // SetAlignment
         {0x1A342630, "88 51 34 C3 66 66 66 2E 0F 1F 84 00 00 00 00 00 0F B6 41 50 C3 66 66 2E 0F 1F 84 00 00 00 00 00"}, // SetRaycast
         {0x1464FC0, "48 89 5C 24 08 57 48 83 EC 20 0F B6 FA 48 8B D9 48 85 C9 74 22 E8 86 7E FF FF 48 85 C0 74 18 40"}, // SetActive
+        {0x1345EAD0, "56 48 83 EC 60 0F 29 74 24 50 48 89 CE 80 3D 3A 2D 3B F2 00 0F 85 8A 00 00 00 48 8B 86 78 01 00"}, // GetBurstEnergy
+        {0x1A241590, "48 83 EC 38 44 88 44 24 20 48 C7 44 24 30 00 00 00 00 C6 44 24 28 00 45 31 C0 41 B1 01 E8 AE 36"}, // GetChildImages
+        {0x1449C30, "40 53 48 83 EC 20 48 8B D9 48 85 C9 74 1F E8 1D 32 01 00 48 85 C0 74 15 41 B0 01 BA FF FF FF 7F"}, // SetAsLastSibling
+        {0x1A35D200, "41 56 56 57 55 53 48 81 EC B0 00 00 00 44 0F 29 AC 24 A0 00 00 00 44 0F 29 A4 24 90 00 00 00 44"}, // GetImageDrawingDimensions
+        {0x1A367DA0, "56 48 83 EC 20 48 89 CE 48 83 C1 69 45 31 C0 45 31 C9 E8 09 36 59 FA 84 C0 74 07 C6 86 30 01 00"}, // SetMaskReverse
+        {0x10875130, "48 81 EC 58 01 00 00 41 89 D0 48 89 CA 80 3D 10 B7 FC F4 00 0F 85 A2 06 00 00 48 8B 92 78 01 00"}, // GetFightProp
     };
 
     inline constexpr const SkillCooldownProfile* SkillCooldownProfiles[]{

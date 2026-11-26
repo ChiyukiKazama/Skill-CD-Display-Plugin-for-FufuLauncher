@@ -10,7 +10,7 @@ namespace Config
 {
     namespace
     {
-        std::atomic<unsigned> current{7};
+        std::atomic<unsigned> current{15};
         std::string Trim(std::string value)
         {
             const auto first = value.find_first_not_of(" \t\r\n");
@@ -57,13 +57,14 @@ namespace Config
             if (section == "showelementalskillcd") result.elementalSkill = Boolean(value, result.elementalSkill);
             else if (section == "showelementalburstcd") result.elementalBurst = Boolean(value, result.elementalBurst);
             else if (section == "showchargeindicators") result.chargeIndicators = Boolean(value, result.chargeIndicators);
+            else if (section == "showelementalburstenergy") result.burstEnergy = Boolean(value, result.burstEnergy);
         }
         return result;
     }
     Settings Get()
     {
         const auto bits = current.load(std::memory_order_relaxed);
-        return {bool(bits & 1), bool(bits & 2), bool(bits & 4)};
+        return {bool(bits & 1), bool(bits & 2), bool(bits & 4), bool(bits & 8)};
     }
     void Reload(const std::filesystem::path& path)
     {
@@ -73,7 +74,7 @@ namespace Config
         if (input.bad()) return;
         const auto settings = Parse(std::move(text));
         current.store(unsigned(settings.elementalSkill) | (unsigned(settings.elementalBurst) << 1) |
-            (unsigned(settings.chargeIndicators) << 2),
+            (unsigned(settings.chargeIndicators) << 2) | (unsigned(settings.burstEnergy) << 3),
             std::memory_order_relaxed);
     }
 }
