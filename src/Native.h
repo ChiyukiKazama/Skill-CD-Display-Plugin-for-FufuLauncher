@@ -52,6 +52,7 @@ namespace Patterns
         Method SetEnabled;
         Method GetRect;
         Method SetPosition;
+        Method SetAnchoredPosition3D;
         Method TransformPoint;
         Method InverseTransformPoint;
         Method SetScale;
@@ -64,7 +65,8 @@ namespace Patterns
         Method SetRaycast;
         Method SetActive;
         Method GetBurstEnergy;
-        Method GetChildImages;
+        Method GetChildComponents;
+        Method GetBaseType;
         Method SetAsLastSibling;
         Method GetImageDrawingDimensions;
         Method SetMaskReverse;
@@ -105,6 +107,7 @@ namespace Patterns
         {0x1A2008C0, "E9 8B DA EE E6 66 66 2E 0F 1F 84 00 00 00 00 00 E9 6B 58 26 E7 66 66 2E 0F 1F 84 00 00 00 00 00"}, // SetEnabled
         {0x1A2271F0, "56 48 83 EC 20 48 89 CE 0F 57 C0 0F 11 01 48 89 D1 48 89 F2 E8 87 DA 22 E7 48 89 F0 48 83 C4 20"}, // GetRect
         {0x1A229EB0, "E9 CB DC 21 E7 66 66 2E 0F 1F 84 00 00 00 00 00 E9 BB DC 21 E7 66 66 2E 0F 1F 84 00 00 00 00 00"}, // SetPosition
+        {0x1A2273E0, "56 57 48 83 EC 48 48 89 D6 48 89 CF 48 8B 02 48 89 44 24 28 48 8D 54 24 28 E8 32 DB 22 E7 C7 44"}, // SetAnchoredPosition3D
         {0x1A22BFE0, "56 48 83 EC 20 48 89 CE C7 41 08 00 00 00 00 48 C7 01 00 00 00 00 48 89 D1 4C 89 C2 49 89 F0 E8"}, // TransformPoint
         {0x1A22C0C0, "56 48 83 EC 20 48 89 CE C7 41 08 00 00 00 00 48 C7 01 00 00 00 00 48 89 D1 4C 89 C2 49 89 F0 E8"}, // InverseTransformPoint
         {0x1A22AAC0, "E9 7B D5 21 E7 66 66 2E 0F 1F 84 00 00 00 00 00 E9 6B D5 21 E7 66 66 2E 0F 1F 84 00 00 00 00 00"}, // SetScale
@@ -117,7 +120,8 @@ namespace Patterns
         {0x1A310570, "88 51 34 C3 66 66 66 2E 0F 1F 84 00 00 00 00 00 0F B6 41 50 C3 66 66 2E 0F 1F 84 00 00 00 00 00"}, // SetRaycast
         {0x1463FC0, "48 89 5C 24 08 57 48 83 EC 20 0F B6 FA 48 8B D9 48 85 C9 74 22 E8 86 7E FF FF 48 85 C0 74 18 40"}, // SetActive
         {0x1344F480, "56 48 83 EC 60 0F 29 74 24 50 48 89 CE 80 3D AB 43 3D F2 00 0F 85 8A 00 00 00 48 8B 86 80 01 00"}, // GetBurstEnergy
-        {0x1A20F2D0, "48 83 EC 38 44 88 44 24 20 48 C7 44 24 30 00 00 00 00 C6 44 24 28 00 45 31 C0 41 B1 01 E8 6E 49"}, // GetChildImages
+        {0x1A20F2D0, "48 83 EC 38 44 88 44 24 20 48 C7 44 24 30 00 00 00 00 C6 44 24 28 00 45 31 C0 41 B1 01 E8 6E 49"}, // GetChildComponents
+        {0x1A222DA0, "F6 81 A0 00 00 00 20 75 16 8B 81 B0 00 00 00 48 85 C0 74 13 48 8B 0D 15 5D 9A EB 48 03 01 C3 48"}, // GetBaseType
         {0x1448C30, "40 53 48 83 EC 20 48 8B D9 48 85 C9 74 1F E8 1D 32 01 00 48 85 C0 74 15 41 B0 01 BA FF FF FF 7F"}, // SetAsLastSibling
         {0x1A32B0D0, "41 56 56 57 55 53 48 81 EC B0 00 00 00 44 0F 29 AC 24 A0 00 00 00 44 0F 29 A4 24 90 00 00 00 44"}, // GetImageDrawingDimensions
         {0x1A335C60, "56 48 83 EC 20 48 89 CE 48 83 C1 69 45 31 C0 45 31 C9 E8 C9 5D 5B FA 84 C0 74 07 C6 86 30 01 00"}, // SetMaskReverse
@@ -155,6 +159,7 @@ namespace Patterns
         {0x1A232BA0, "E9 AB C7 EB E6 66 66 2E 0F 1F 84 00 00 00 00 00 E9 8B 45 23 E7 66 66 2E 0F 1F 84 00 00 00 00 00"}, // SetEnabled
         {0x1A259490, "56 48 83 EC 20 48 89 CE 0F 57 C0 0F 11 01 48 89 D1 48 89 F2 E8 E7 C7 1F E7 48 89 F0 48 83 C4 20"}, // GetRect
         {0x1A25C150, "E9 2B CA 1E E7 66 66 2E 0F 1F 84 00 00 00 00 00 E9 1B CA 1E E7 66 66 2E 0F 1F 84 00 00 00 00 00"}, // SetPosition
+        {0x1A259680, "56 57 48 83 EC 48 48 89 D6 48 89 CF 48 8B 02 48 89 44 24 28 48 8D 54 24 28 E8 92 C8 1F E7 C7 44"}, // SetAnchoredPosition3D
         {0x1A25E280, "56 48 83 EC 20 48 89 CE C7 41 08 00 00 00 00 48 C7 01 00 00 00 00 48 89 D1 4C 89 C2 49 89 F0 E8"}, // TransformPoint
         {0x1A25E360, "56 48 83 EC 20 48 89 CE C7 41 08 00 00 00 00 48 C7 01 00 00 00 00 48 89 D1 4C 89 C2 49 89 F0 E8"}, // InverseTransformPoint
         {0x1A25CD60, "E9 DB C2 1E E7 66 66 2E 0F 1F 84 00 00 00 00 00 E9 CB C2 1E E7 66 66 2E 0F 1F 84 00 00 00 00 00"}, // SetScale
@@ -167,7 +172,8 @@ namespace Patterns
         {0x1A342630, "88 51 34 C3 66 66 66 2E 0F 1F 84 00 00 00 00 00 0F B6 41 50 C3 66 66 2E 0F 1F 84 00 00 00 00 00"}, // SetRaycast
         {0x1464FC0, "48 89 5C 24 08 57 48 83 EC 20 0F B6 FA 48 8B D9 48 85 C9 74 22 E8 86 7E FF FF 48 85 C0 74 18 40"}, // SetActive
         {0x1345EAD0, "56 48 83 EC 60 0F 29 74 24 50 48 89 CE 80 3D 3A 2D 3B F2 00 0F 85 8A 00 00 00 48 8B 86 78 01 00"}, // GetBurstEnergy
-        {0x1A241590, "48 83 EC 38 44 88 44 24 20 48 C7 44 24 30 00 00 00 00 C6 44 24 28 00 45 31 C0 41 B1 01 E8 AE 36"}, // GetChildImages
+        {0x1A241590, "48 83 EC 38 44 88 44 24 20 48 C7 44 24 30 00 00 00 00 C6 44 24 28 00 45 31 C0 41 B1 01 E8 AE 36"}, // GetChildComponents
+        {0x1A255050, "F6 81 AC 00 00 00 20 75 16 8B 81 A4 00 00 00 48 85 C0 74 13 48 8B 0D 65 3A 97 EB 48 03 01 C3 48"}, // GetBaseType
         {0x1449C30, "40 53 48 83 EC 20 48 8B D9 48 85 C9 74 1F E8 1D 32 01 00 48 85 C0 74 15 41 B0 01 BA FF FF FF 7F"}, // SetAsLastSibling
         {0x1A35D200, "41 56 56 57 55 53 48 81 EC B0 00 00 00 44 0F 29 AC 24 A0 00 00 00 44 0F 29 A4 24 90 00 00 00 44"}, // GetImageDrawingDimensions
         {0x1A367DA0, "56 48 83 EC 20 48 89 CE 48 83 C1 69 45 31 C0 45 31 C9 E8 09 36 59 FA 84 C0 74 07 C6 86 30 01 00"}, // SetMaskReverse

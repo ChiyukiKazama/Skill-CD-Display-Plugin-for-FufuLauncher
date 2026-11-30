@@ -80,7 +80,7 @@ namespace SkillCooldown
         GetRect g_GetRect = nullptr;
         GetDrawingDimensions g_GetDrawingDimensions = nullptr;
         TransformPoint g_TransformPoint = nullptr, g_InversePoint = nullptr;
-        SetVec3 g_SetPosition = nullptr, g_SetScale = nullptr;
+        SetVec3 g_SetPosition = nullptr, g_SetAnchoredPosition3D = nullptr, g_SetScale = nullptr;
         SetVec2 g_SetSize = nullptr, g_AnchorMin = nullptr, g_AnchorMax = nullptr, g_Pivot = nullptr;
         SetText g_SetText = nullptr;
         SetAlignment g_Alignment = nullptr;
@@ -88,7 +88,10 @@ namespace SkillCooldown
         FindTransform g_FindTransform = nullptr;
         ComponentByType g_ComponentByType = nullptr;
         ComponentByName g_ComponentByName = nullptr;
-        ChildComponents g_GetChildImages = nullptr;
+        ChildComponents g_GetChildComponents = nullptr;
+        GetObject g_GetBaseType = nullptr;
+        void* g_GraphicClass = nullptr;
+        void* g_RectTransformClass = nullptr;
         Concat g_Concat = nullptr;
         SetColor g_SetColor = nullptr;
         SetFloat g_SetMaskFill = nullptr;
@@ -100,12 +103,22 @@ namespace SkillCooldown
         std::atomic<bool> g_UIFault{false};
         bool g_EnergyFault = false;
 
+        struct OverlayPlacement
+        {
+            void* transform = nullptr;
+            Vec2 size{};
+            Vec3 anchoredPosition{};
+            unsigned revision = 0;
+        };
         struct TextView
         {
             void* text = nullptr;
             char last[64] = {};
+            OverlayPlacement placement;
             void* ring = nullptr;
             void* ringMask = nullptr;
+            float fraction = -1;
+            bool visible = false;
             bool ringAttempted = false;
         };
         struct ChargeView
@@ -114,12 +127,15 @@ namespace SkillCooldown
             std::vector<void*> images;
             Color enabled{}, disabled{};
             int maximum = 0;
+            bool visible = false;
         };
         struct CooldownTrack
         {
             void* label = nullptr;
             void* ring = nullptr;
+            void* image = nullptr;
             void* mask = nullptr;
+            OverlayPlacement placement;
             float fraction = -1;
             bool visible = false;
             bool layoutDirty = false;
@@ -131,6 +147,7 @@ namespace SkillCooldown
             Rect artwork{};
             float artworkDepth = 0;
             void* trackRing = nullptr;
+            unsigned trackRevision = 0;
             float fraction = -1;
             bool visible = false;
         };
@@ -305,6 +322,47 @@ namespace SkillCooldown
             __except (EXCEPTION_EXECUTE_HANDLER) {}
         }
 
+        bool PrepareOverlay(void* clone)
+        {
+            __try
+            {
+                void* object = g_GameObject(clone, nullptr);
+                if (!Alive(object)) return false;
+                g_SetActive(object, false, nullptr);
+                void* graphics = g_GetChildComponents(object, g_GraphicClass, true, nullptr);
+                const auto count = graphics ? Read<uintptr_t>(graphics, 0x18) : 0;
+                if (!count) return false;
+                for (uintptr_t i = 0; i < count; ++i)
+                {
+                    void* graphic = Read<void*>(graphics, 0x20 + i * sizeof(void*));
+                    if (Alive(graphic)) g_SetRaycast(graphic, false, nullptr);
+                }
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+
+        void* CloneOverlay(void* source, void* parent, void* timerLabel)
+        {
+            if (!Alive(source) || !Alive(parent)) return nullptr;
+            if (!g_GraphicClass)
+            {
+                if (!Alive(timerLabel)) return nullptr;
+                // MonoTeamBtn._changeAvatarCD is a sealed SimpleText:
+                // SimpleText -> MaskableGraphic -> Graphic.
+                void* maskable = g_GetBaseType(Read<void*>(timerLabel, 0), nullptr);
+                g_GraphicClass = maskable ? g_GetBaseType(maskable, nullptr) : nullptr;
+                if (!g_GraphicClass) return nullptr;
+            }
+            void* clone = g_Clone(source, parent, false, nullptr);
+            if (!Alive(clone)) return nullptr;
+            // Clear input eligibility once, even for inactive descendants such
+            // as CDMask, before any of the overlay update paths show the clone.
+            if (PrepareOverlay(clone)) return clone;
+            GuardRemoveOverlay(clone);
+            return nullptr;
+        }
+
         void SetOverlayVisible(void* component, bool& current, bool visible)
         {
             if (current != visible && Alive(component))
@@ -332,8 +390,7 @@ namespace SkillCooldown
 
         void HideCharges(ChargeView& view)
         {
-            if (Alive(view.transform))
-                g_SetActive(g_GameObject(view.transform, nullptr), false, nullptr);
+            SetOverlayVisible(view.transform, view.visible, false);
         }
 
         void RemoveCharges(ChargeView& view)
@@ -372,12 +429,10 @@ namespace SkillCooldown
 
         bool CreateText(TextView& view, void* source, void* parent)
         {
-            if (Alive(view.text)) return true;
+            if (Alive(view.text) && Alive(view.placement.transform)) return true;
             RemoveText(view);
-            if (!Alive(source) || !Alive(parent)) return false;
-            view.text = g_Clone(source, parent, false, nullptr);
-            if (!Alive(view.text)) return false;
-            g_SetRaycast(view.text, false, nullptr);
+            view.text = CloneOverlay(source, parent, source);
+            if (!view.text) return false;
             g_Alignment(view.text, 4, nullptr); // MiddleCenter, inherited native font/material.
             g_SetEnabled(view.text, true, nullptr);
             // The clone has its own visibility, independent of the swap label's tint.
@@ -386,14 +441,13 @@ namespace SkillCooldown
             void* transform = g_Transform(view.text, nullptr);
             if (!Alive(transform)) { RemoveText(view); return false; }
             CenterOverlay(transform);
+            view.placement.transform = transform;
             return true;
         }
 
         bool ShowText(TextView& view, const char* text)
         {
-            void* object = Alive(view.text) ? g_GameObject(view.text, nullptr) : nullptr;
-            const bool hasTextObject = Alive(object);
-            bool visible = hasTextObject && text && *text;
+            bool visible = Alive(view.text) && text && *text;
             if (visible && std::strcmp(text, view.last) != 0)
             {
                 void* string = g_StringNew ? g_StringNew(text) : nullptr;
@@ -404,7 +458,7 @@ namespace SkillCooldown
                     strcpy_s(view.last, text);
                 }
             }
-            if (hasTextObject) g_SetActive(object, visible, nullptr);
+            SetOverlayVisible(view.text, view.visible, visible);
             return visible;
         }
 
@@ -480,7 +534,6 @@ namespace SkillCooldown
                 void* image = g_ComponentByName(ringObject, g_StringNew("UnityEngine.UI.Image"), nullptr);
                 if (Alive(image))
                 {
-                    g_SetRaycast(image, false, nullptr);
                     g_SetEnabled(image, true, nullptr);
                     Color color{};
                     std::memcpy(&color, static_cast<const uint8_t*>(image) + 0x24, sizeof(color));
@@ -496,8 +549,11 @@ namespace SkillCooldown
             }
             // Preserve the native ring's RectTransform. Its diameter intentionally
             // extends beyond the text height so it encloses multi-digit timers.
-            if (Alive(view.ringMask))
+            if (Alive(view.ringMask) && view.fraction != skill.fraction)
+            {
                 g_SetMaskFill(view.ringMask, skill.fraction, nullptr);
+                view.fraction = skill.fraction;
+            }
         }
 
         void GuardShowRing(TextView* view, const Skill* skill)
@@ -571,7 +627,7 @@ namespace SkillCooldown
             return bounds.width > 0 && bounds.height > 0;
         }
 
-        bool CreateCharges(ChargeView& view, void* parent, int maximum)
+        bool CreateCharges(ChargeView& view, void* parent, void* timerLabel, int maximum)
         {
             if (Alive(view.transform) && view.maximum == maximum) return true;
             RemoveCharges(view);
@@ -590,9 +646,8 @@ namespace SkillCooldown
             if (!ChargeCircle(button, circleBounds)) return false;
             view.enabled = Read<Color>(panel, 0x20);
             view.disabled = Read<Color>(panel, 0x30);
-            view.transform = g_Clone(source, parent, false, nullptr);
+            view.transform = CloneOverlay(source, parent, timerLabel);
             if (!Alive(view.transform)) { view = {}; return false; }
-            HideCharges(view);
             const Vec3 scale{1, 1, 1};
             g_SetScale(view.transform, &scale, nullptr);
             // Use the same runtime name prefix and Image type as the native
@@ -612,7 +667,6 @@ namespace SkillCooldown
                 void* child = name ? g_FindTransform(view.transform, name, nullptr) : nullptr;
                 void* image = Alive(child) ? g_ComponentByType(child, imageType) : nullptr;
                 if (!Alive(image)) { RemoveCharges(view); return false; }
-                g_SetRaycast(image, false, nullptr);
                 g_SetEnabled(image, true, nullptr);
                 view.images.push_back(image);
             }
@@ -628,7 +682,7 @@ namespace SkillCooldown
         bool ShowCharges(ChargeView& view, const TextView& timer, const Skill& skill)
         {
             void* parent = Alive(timer.text) ? g_Transform(timer.text, nullptr) : nullptr;
-            if (!CreateCharges(view, parent, skill.maximum)) return false;
+            if (!CreateCharges(view, parent, timer.text, skill.maximum)) return false;
             Rect timerRect{};
             g_GetRect(&timerRect, parent, nullptr);
             const Vec3 unit{1, 1, 1};
@@ -674,7 +728,7 @@ namespace SkillCooldown
                 const Color& color = i < skill.available ? view.enabled : view.disabled;
                 g_SetColor(image, &color, nullptr);
             }
-            g_SetActive(g_GameObject(view.transform, nullptr), true, nullptr);
+            SetOverlayVisible(view.transform, view.visible, true);
             return true;
         }
 
@@ -729,7 +783,9 @@ namespace SkillCooldown
             if (!Alive(anchor)) return false;
             Rect rect{};
             float depth = 0;
-            if (!LabelBounds(g_Transform(anchor, nullptr), parent, rect, depth, naturalSize)) return false;
+            void* transform = g_Transform(anchor, nullptr);
+            if (!LabelBounds(transform, parent, rect, depth, naturalSize)) return false;
+            if (!g_RectTransformClass) g_RectTransformClass = Read<void*>(transform, 0);
             size = {rect.width, rect.height};
             local = {rect.x + rect.width * 0.5f, rect.y + rect.height * 0.5f, depth};
             if (isE)
@@ -752,8 +808,9 @@ namespace SkillCooldown
             return true;
         }
 
-        bool OverlayGeometry(void* object, void* parent, bool isE, Vec2& size, Vec3& position)
+        bool OverlayGeometry(void* object, void* parent, bool isE, Vec2& size, Vec3& anchoredPosition)
         {
+            if (!Alive(parent)) return false;
             Vec3 local{};
             if (!MeasureOverlay(object, parent, isE, size, local))
             {
@@ -773,42 +830,61 @@ namespace SkillCooldown
                 }
                 if (!measured && !MeasureOverlay(object, parent, isE, size, local, true)) return false;
             }
+            // CenterOverlay uses fixed center anchors and pivot. Unity uses
+            // a zero anchor origin when the parent is a plain Transform.
+            Rect rect{};
+            if (g_RectTransformClass && Read<void*>(parent, 0) == g_RectTransformClass)
+                g_GetRect(&rect, parent, nullptr);
             size.x *= 1.5f;
-            g_TransformPoint(&position, parent, &local, nullptr);
-            return std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z);
+            anchoredPosition = {local.x - (rect.x + rect.width * 0.5f),
+                                local.y - (rect.y + rect.height * 0.5f), local.z};
+            return std::isfinite(size.x) && std::isfinite(size.y) &&
+                std::isfinite(anchoredPosition.x) && std::isfinite(anchoredPosition.y) &&
+                std::isfinite(anchoredPosition.z);
         }
 
-        bool PlaceLabel(void* label, void* object, void* parent, bool isE, void* companion = nullptr)
+        bool PlaceLabel(OverlayPlacement& placement, const Vec2& size, const Vec3& position)
         {
-            if (!Alive(label)) return false;
-            void* transform = g_Transform(label, nullptr);
-            Vec2 size{};
-            Vec3 position{};
-            if (!Alive(transform) || !OverlayGeometry(object, parent, isE, size, position)) return false;
-            g_SetSize(transform, size, nullptr);
-            g_SetPosition(transform, &position, nullptr);
-            if (Alive(companion))
+            if (!Alive(placement.transform)) return false;
+            const bool firstPlacement = placement.revision == 0;
+            const auto& previous = placement.anchoredPosition;
+            const bool sizeChanged = firstPlacement || placement.size.x != size.x || placement.size.y != size.y;
+            const bool positionChanged = firstPlacement ||
+                previous.x != position.x || previous.y != position.y || previous.z != position.z;
+            if (sizeChanged) g_SetSize(placement.transform, size, nullptr);
+            if (positionChanged) g_SetAnchoredPosition3D(placement.transform, &position, nullptr);
+            if (sizeChanged || positionChanged)
             {
-                void* track = g_Transform(companion, nullptr);
-                g_SetSize(track, size, nullptr);
-                g_SetPosition(track, &position, nullptr);
+                placement.size = size;
+                placement.anchoredPosition = position;
+                ++placement.revision;
             }
             return true;
         }
 
+        bool FindTrackParts(void* label, void* transform, void*& ring, void*& image, void*& mask)
+        {
+            ring = FindCooldownRing(transform);
+            if (!Alive(ring)) return false;
+            void* ringObject = g_GameObject(ring, nullptr);
+            if (!Alive(ringObject)) return false;
+            image = g_ComponentByName(ringObject, g_StringNew("UnityEngine.UI.Image"), nullptr);
+            mask = FindCooldownMask(ringObject, g_GameObject(label, nullptr));
+            return Alive(image) && Alive(mask);
+        }
+
         bool PrepareCooldownTrack(CooldownTrack& track, const TextView& timer, void* object, void* parent, bool isE)
         {
-            const bool cached = Alive(track.label) && Alive(track.ring) && Alive(track.mask);
-            if (cached && !track.layoutDirty) return true;
-            Vec2 size{};
-            Vec3 position{};
-            if (!Alive(parent) || !OverlayGeometry(object, parent, isE, size, position)) return false;
+            const bool cached = Alive(track.label) && Alive(track.ring) && Alive(track.image) &&
+                Alive(track.mask) && Alive(track.placement.transform);
+            if (cached && !track.layoutDirty && !timer.visible) return true;
+            Vec2 size = timer.placement.size;
+            Vec3 position = timer.placement.anchoredPosition;
+            if (!Alive(parent) || (!timer.visible && !OverlayGeometry(object, parent, isE, size, position)))
+                return false;
             if (cached)
             {
-                void* transform = g_Transform(track.label, nullptr);
-                if (!Alive(transform)) return false;
-                g_SetSize(transform, size, nullptr);
-                g_SetPosition(transform, &position, nullptr);
+                if (!PlaceLabel(track.placement, size, position)) return false;
                 track.layoutDirty = false;
                 return true;
             }
@@ -816,42 +892,39 @@ namespace SkillCooldown
             void* source = Read<void*>(object, 0xA0); // MonoTeamBtn._changeAvatarCD
             if (!Alive(source)) return false;
 
+            // An incomplete template can be encountered on consecutive HUD
+            // updates. Verify its parts before paying for a native clone.
+            void* sourceRing = nullptr;
+            void* image = nullptr;
+            void* mask = nullptr;
+            if (!FindTrackParts(source, g_Transform(source, nullptr), sourceRing, image, mask)) return false;
+
             // Keep the native ring and its mask together, including templates
             // that store the mask on the label. The track only draws the arc.
-            track.label = g_Clone(source, parent, false, nullptr);
-            if (!Alive(track.label)) return false;
-            void* trackObject = g_GameObject(track.label, nullptr);
-            g_SetActive(trackObject, false, nullptr);
-            g_SetRaycast(track.label, false, nullptr);
-            g_SetEnabled(track.label, false, nullptr);
+            track.label = CloneOverlay(source, parent, source);
+            if (!track.label) return false;
             void* transform = g_Transform(track.label, nullptr);
-            if (Alive(transform))
+            if (!FindTrackParts(track.label, transform, track.ring, track.image, track.mask))
             {
-                CenterOverlay(transform);
-                track.ring = FindCooldownRing(transform);
+                RemoveCooldownTrack(track);
+                return false;
             }
-            if (Alive(track.ring))
+            const Color gray{0.04f, 0.04f, 0.04f, 0.79f};
+            g_SetEnabled(track.label, false, nullptr);
+            CenterOverlay(transform);
+            track.placement.transform = transform;
+            if (!PlaceLabel(track.placement, size, position))
             {
-                void* ringObject = g_GameObject(track.ring, nullptr);
-                void* image = g_ComponentByName(ringObject, g_StringNew("UnityEngine.UI.Image"), nullptr);
-                track.mask = FindCooldownMask(ringObject, trackObject);
-                if (Alive(image) && Alive(track.mask))
-                {
-                    const Color gray{0.04f, 0.04f, 0.04f, 0.79f};
-                    g_SetSize(transform, size, nullptr);
-                    g_SetPosition(transform, &position, nullptr);
-                    g_SetRaycast(image, false, nullptr);
-                    g_SetEnabled(image, true, nullptr);
-                    g_SetColor(image, &gray, nullptr);
-                    g_SetEnabled(track.mask, true, nullptr);
-                    g_SetMaskReverse(track.mask, !Read<bool>(track.mask, 0x69), nullptr); // SmoothMask.m_ReverseMask
-                    g_SetActive(ringObject, true, nullptr);
-                    if (Alive(timer.text)) g_SetAsLastSibling(g_Transform(timer.text, nullptr), nullptr);
-                    return true;
-                }
+                RemoveCooldownTrack(track);
+                return false;
             }
-            RemoveCooldownTrack(track);
-            return false;
+            g_SetEnabled(track.image, true, nullptr);
+            g_SetColor(track.image, &gray, nullptr);
+            g_SetEnabled(track.mask, true, nullptr);
+            g_SetMaskReverse(track.mask, !Read<bool>(track.mask, 0x69), nullptr); // SmoothMask.m_ReverseMask
+            g_SetActive(g_GameObject(track.ring, nullptr), true, nullptr);
+            if (Alive(timer.placement.transform)) g_SetAsLastSibling(timer.placement.transform, nullptr);
+            return true;
         }
 
         bool GuardPrepareCooldownTrack(CooldownTrack& track, const TextView& timer, void* object, void* parent, bool isE)
@@ -901,21 +974,19 @@ namespace SkillCooldown
             view.sourceMask = mask;
 
             // Instantiate the native charge artwork, separate from the battle button.
-            view.mask = g_Clone(mask, parent, false, nullptr);
-            if (!Alive(view.mask)) return false;
+            view.mask = CloneOverlay(mask, parent, row.qTrack.label);
+            if (!view.mask) return false;
             void* fillObject = g_GameObject(view.mask, nullptr);
-            g_SetActive(fillObject, false, nullptr);
             void* transform = g_Transform(view.mask, nullptr);
             CenterOverlay(transform);
             g_SetSize(transform, {nativeRect.width, nativeRect.height}, nullptr);
             void* imageType = Read<void*>(reinterpret_cast<void*>(g_Base), g_Native->ChargeImageType);
-            void* images = imageType ? g_GetChildImages(fillObject, imageType, true, nullptr) : nullptr;
+            void* images = imageType ? g_GetChildComponents(fillObject, imageType, true, nullptr) : nullptr;
             const auto count = images ? Read<uintptr_t>(images, 0x18) : 0;
             for (uintptr_t i = 0; i < count; ++i)
             {
                 void* image = Read<void*>(images, 0x20 + i * sizeof(void*));
                 if (!Alive(image)) continue;
-                g_SetRaycast(image, false, nullptr);
                 Rect part{};
                 float depth = 0;
                 if (!g_GetEnabled(image, nullptr) || !ImageBounds(image, transform, part, depth)) continue;
@@ -947,13 +1018,12 @@ namespace SkillCooldown
             return true;
         }
 
-        bool PlaceBurstEnergy(BurstEnergyView& view, void* parent, void* ring)
+        bool PlaceBurstEnergy(BurstEnergyView& view, void* parent, const CooldownTrack& track)
         {
-            if (!Alive(ring)) return false;
-            void* image = g_ComponentByName(g_GameObject(ring, nullptr), g_StringNew("UnityEngine.UI.Image"), nullptr);
             Rect bounds{};
             float depth = 0;
-            if (!ImageBounds(image, parent, bounds, depth) && !BoundsInRow(ring, parent, bounds, depth)) return false;
+            if (!ImageBounds(track.image, parent, bounds, depth) && !BoundsInRow(track.ring, parent, bounds, depth))
+                return false;
             const Vec3 centre{bounds.x + bounds.width * 0.5f, bounds.y + bounds.height * 0.5f, depth};
 
             void* transform = g_Transform(view.mask, nullptr);
@@ -971,7 +1041,8 @@ namespace SkillCooldown
             const Vec3 aligned{worldTarget.x + worldOrigin.x - worldArtwork.x,
                 worldTarget.y + worldOrigin.y - worldArtwork.y, worldTarget.z + worldOrigin.z - worldArtwork.z};
             g_SetPosition(transform, &aligned, nullptr);
-            view.trackRing = ring;
+            view.trackRing = track.ring;
+            view.trackRevision = track.placement.revision;
             return true;
         }
 
@@ -999,17 +1070,35 @@ namespace SkillCooldown
             return std::isfinite(ratio) && ratio < 1.0f ? std::max(ratio, 0.0f) : -1.0f;
         }
 
+        void StopBurstEnergy(Row& row)
+        {
+            if (!g_EnergyFault) Support::Log("Burst energy display stopped after an invalid native object.");
+            g_EnergyFault = true;
+            RemoveBurstEnergy(row.energy);
+        }
+
+        float GuardReadBurstEnergy(Row& row, void* component, void* skill)
+        {
+            __try { return ReadBurstEnergy(component, skill); }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                StopBurstEnergy(row);
+                return -1.0f;
+            }
+        }
+
         bool UpdateBurstFill(Row& row, void* object, void* parent, float fraction)
         {
-            void* ring = row.qTrack.ring;
-            if (!Alive(ring) || !Alive(parent)) return false;
+            const auto& track = row.qTrack;
+            if (!Alive(track.ring) || !Alive(parent)) return false;
             void* button = Read<void*>(object, 0x50); // MonoTeamBtn._energySkillButton
             void* mask = Alive(button) ? Read<void*>(button, 0x58) : nullptr; // MonoBaseSkillBtn._progressFill
             auto& view = row.energy;
             if (!Alive(mask) || (view.sourceMask != mask &&
                 g_GameObject(mask, nullptr) == g_GameObject(button, nullptr))) return false;
             if (!PrepareBurstEnergy(row, mask, parent)) return false;
-            if (view.trackRing != ring && !PlaceBurstEnergy(view, parent, ring)) return false;
+            if ((view.trackRing != track.ring || view.trackRevision != track.placement.revision) &&
+                !PlaceBurstEnergy(view, parent, track)) return false;
             if (view.fraction != fraction)
             {
                 g_SetMaskFill(view.mask, fraction, nullptr);
@@ -1018,11 +1107,10 @@ namespace SkillCooldown
             return true;
         }
 
-        void UpdateBurstOverlay(Row& row, void* object, void* parent, float cooldown, void* component, void* skill)
+        void UpdateBurstOverlay(Row& row, void* object, void* parent, float cooldown, float energy)
         {
             __try
             {
-                const float energy = ReadBurstEnergy(component, skill);
                 const bool prepared = (cooldown >= 0 || energy >= 0) &&
                     GuardPrepareCooldownTrack(row.qTrack, row.q, object, parent, false);
                 const bool visible = prepared && energy >= 0 && UpdateBurstFill(row, object, parent, energy);
@@ -1033,18 +1121,18 @@ namespace SkillCooldown
             }
             __except (EXCEPTION_EXECUTE_HANDLER)
             {
-                if (!g_EnergyFault) Support::Log("Burst energy display stopped after an invalid native object.");
-                g_EnergyFault = true;
-                RemoveBurstEnergy(row.energy);
+                StopBurstEnergy(row);
                 UpdateCooldownTrack(row.qTrack, row.q, object, parent, false, cooldown);
             }
         }
 
-        bool UpdateTimer(TextView& view, const Skill& skill, const char* text, void* object, void* parent, bool isE,
-                         void* companion = nullptr)
+        bool UpdateTimer(TextView& view, const Skill& skill, const char* text, void* object, void* parent, bool isE)
         {
+            Vec2 size{};
+            Vec3 position{};
             if (!text || !CreateText(view, Read<void*>(object, 0xA0), parent) ||
-                !PlaceLabel(view.text, object, parent, isE, companion)) return ShowText(view, nullptr);
+                !OverlayGeometry(object, parent, isE, size, position) ||
+                !PlaceLabel(view.placement, size, position)) return ShowText(view, nullptr);
             if (!ShowText(view, text)) return false;
             GuardShowRing(&view, &skill);
             return true;
@@ -1077,12 +1165,14 @@ namespace SkillCooldown
             char eText[64]{}, qText[64]{};
             const bool showE = hasE && Format(e, eText);
             const bool showQ = hasQ && Format(q, qText);
-            if (!showE && !showQ && !settings.burstEnergy && !row.energy.visible)
+            const float energy = settings.burstEnergy ? GuardReadBurstEnergy(row, component, qState) : -1.0f;
+            if (!showE && !showQ && energy < 0)
             {
                 ShowText(row.e, nullptr);
                 ShowText(row.q, nullptr);
                 SetOverlayVisible(row.eTrack.label, row.eTrack.visible, false);
                 SetOverlayVisible(row.qTrack.label, row.qTrack.visible, false);
+                SetOverlayVisible(row.energy.mask, row.energy.visible, false);
                 HideCharges(row.charges);
                 return;
             }
@@ -1090,13 +1180,12 @@ namespace SkillCooldown
             void* qGlyph = Read<void*>(object, 0x1B0);
             // Both labels are children of the row, so a natively hidden Q
             // button or swap-CD parent cannot hide our cooldown label.
-            const bool visibleE = UpdateTimer(row.e, e, showE ? eText : nullptr, object, parent, true, row.eTrack.label);
+            const bool visibleE = UpdateTimer(row.e, e, showE ? eText : nullptr, object, parent, true);
             UpdateCooldownTrack(row.eTrack, row.e, object, parent, true, visibleE ? e.fraction : -1.0f);
             if (!visibleE || !eCharges || e.maximum <= 1 || !GuardShowCharges(&row.charges, &row.e, &e))
                 HideCharges(row.charges);
-            const bool visibleQ = UpdateTimer(row.q, q, showQ ? qText : nullptr, object, parent, false, row.qTrack.label);
-            UpdateBurstOverlay(row, object, parent, visibleQ ? q.fraction : -1.0f,
-                component, settings.burstEnergy ? qState : nullptr);
+            const bool visibleQ = UpdateTimer(row.q, q, showQ ? qText : nullptr, object, parent, false);
+            UpdateBurstOverlay(row, object, parent, visibleQ ? q.fraction : -1.0f, energy);
             if (visibleQ && !settings.burstEnergy && Alive(qGlyph))
             {
                 // SetupView caches the burst sprite Image, separate from the Button.
@@ -1160,6 +1249,10 @@ namespace SkillCooldown
                 if (Alive(root) && g_GetActiveInHierarchy(root, nullptr))
                 {
                     RestoreIcon(*row);
+                    row->e.placement.revision = 0;
+                    row->q.placement.revision = 0;
+                    row->eTrack.placement.revision = 0;
+                    row->qTrack.placement.revision = 0;
                     row->eTrack.layoutDirty = true;
                     row->qTrack.layoutDirty = true;
                     row->energy.trackRing = nullptr;
@@ -1374,6 +1467,7 @@ namespace SkillCooldown
         LOAD(GetEnabled, g_GetEnabled); LOAD(GetActiveInHierarchy, g_GetActiveInHierarchy);
         LOAD(SetEnabled, g_SetEnabled); LOAD(SetActive, g_SetActive);
         LOAD(GetRect, g_GetRect); LOAD(SetPosition, g_SetPosition);
+        LOAD(SetAnchoredPosition3D, g_SetAnchoredPosition3D);
         LOAD(TransformPoint, g_TransformPoint); LOAD(SetScale, g_SetScale); LOAD(SetSize, g_SetSize);
         LOAD(InverseTransformPoint, g_InversePoint);
         LOAD(SetAnchorMin, g_AnchorMin); LOAD(SetAnchorMax, g_AnchorMax); LOAD(SetPivot, g_Pivot);
@@ -1381,7 +1475,8 @@ namespace SkillCooldown
         LOAD(FindTransform, g_FindTransform); LOAD(ComponentByType, g_ComponentByType);
         LOAD(ComponentByName, g_ComponentByName); LOAD(SetMaskFill, g_SetMaskFill);
         LOAD(ConcatStrings, g_Concat); LOAD(SetColor, g_SetColor);
-        LOAD(GetBurstEnergy, g_GetBurstEnergy); LOAD(GetChildImages, g_GetChildImages);
+        LOAD(GetBurstEnergy, g_GetBurstEnergy); LOAD(GetChildComponents, g_GetChildComponents);
+        LOAD(GetBaseType, g_GetBaseType);
         LOAD(SetAsLastSibling, g_SetAsLastSibling);
         LOAD(GetImageDrawingDimensions, g_GetDrawingDimensions);
         LOAD(SetMaskReverse, g_SetMaskReverse);
