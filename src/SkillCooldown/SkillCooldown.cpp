@@ -365,11 +365,20 @@ namespace SkillCooldown
             return nullptr;
         }
 
-        void SetOverlayVisible(void* component, bool& current, bool visible)
+        bool SetOverlayVisible(void* component, bool& current, bool visible)
         {
-            if (current != visible && Alive(component))
-                g_SetActive(g_GameObject(component, nullptr), visible, nullptr);
+            if (current != visible)
+            {
+                void* object = Alive(component) ? g_GameObject(component, nullptr) : nullptr;
+                if (!Alive(object))
+                {
+                    current = false;
+                    return false;
+                }
+                g_SetActive(object, visible, nullptr);
+            }
             current = visible;
+            return current;
         }
 
         void RemoveText(TextView& view)
@@ -448,19 +457,19 @@ namespace SkillCooldown
 
         bool ShowText(TextView& view, const char* text)
         {
-            bool visible = Alive(view.text) && text && *text;
-            if (visible && std::strcmp(text, view.last) != 0)
+            if (!Alive(view.text) || !text || !*text)
+                return SetOverlayVisible(view.text, view.visible, false);
+            const bool changed = std::strcmp(text, view.last) != 0;
+            void* string = changed && g_StringNew ? g_StringNew(text) : nullptr;
+            if (changed && !string) return SetOverlayVisible(view.text, view.visible, false);
+            // SimpleText builds its material using the Canvas it caches in OnEnable.
+            if (!SetOverlayVisible(view.text, view.visible, true)) return false;
+            if (string)
             {
-                void* string = g_StringNew ? g_StringNew(text) : nullptr;
-                visible = string != nullptr;
-                if (visible)
-                {
-                    g_SetText(view.text, string, nullptr);
-                    strcpy_s(view.last, text);
-                }
+                g_SetText(view.text, string, nullptr);
+                strcpy_s(view.last, text);
             }
-            SetOverlayVisible(view.text, view.visible, visible);
-            return visible;
+            return true;
         }
 
         bool TransformBounds(void* anchor, void* parent, const Rect& rect, Rect& bounds, float& depth)
@@ -757,8 +766,7 @@ namespace SkillCooldown
                 g_SetColor(image, &color, nullptr);
             }
             view.lastAvailable = skill.available;
-            SetOverlayVisible(view.transform, view.visible, true);
-            return true;
+            return SetOverlayVisible(view.transform, view.visible, true);
         }
 
         void __fastcall HookSetupCharges(void* object, int maximum, void* method)
@@ -1044,8 +1052,6 @@ namespace SkillCooldown
                 return false;
             }
             g_SetEnabled(view.mask, true, nullptr);
-            if (Alive(row.qTrack.label)) g_SetAsLastSibling(g_Transform(row.qTrack.label, nullptr), nullptr);
-            if (Alive(row.q.text)) g_SetAsLastSibling(g_Transform(row.q.text, nullptr), nullptr);
             return true;
         }
 
@@ -1127,8 +1133,17 @@ namespace SkillCooldown
             if (!Alive(mask) || (view.sourceMask != mask &&
                 g_GameObject(mask, nullptr) == g_GameObject(button, nullptr))) return false;
             if (!PrepareBurstEnergy(row, mask, parent)) return false;
-            if ((view.trackRing != track.ring || view.trackRevision != track.placement.revision) &&
-                !PlaceBurstEnergy(view, parent, track)) return false;
+            if (view.trackRing != track.ring || view.trackRevision != track.placement.revision)
+            {
+                const bool trackChanged = view.trackRing != track.ring;
+                if (!PlaceBurstEnergy(view, parent, track)) return false;
+                if (trackChanged)
+                {
+                    // Draw the fill over the track and the digits above both.
+                    g_SetAsLastSibling(g_Transform(view.mask, nullptr), nullptr);
+                    if (Alive(row.q.placement.transform)) g_SetAsLastSibling(row.q.placement.transform, nullptr);
+                }
+            }
             if (view.fraction != fraction)
             {
                 g_SetMaskFill(view.mask, fraction, nullptr);
@@ -1165,9 +1180,8 @@ namespace SkillCooldown
             if (!*text || !CreateText(view, Read<void*>(object, 0xA0), parent) ||
                 !OverlayGeometry(object, parent, isE, size, position) ||
                 !PlaceLabel(view.placement, size, position)) return ShowText(view, nullptr);
-            if (!ShowText(view, text)) return false;
             GuardShowRing(&view, &skill);
-            return true;
+            return ShowText(view, text);
         }
 
         RowDisplay ReadRowDisplay(void* component, const Config::Settings& settings)
