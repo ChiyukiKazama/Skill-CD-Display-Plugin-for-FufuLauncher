@@ -124,9 +124,12 @@ namespace SkillCooldown
         struct ChargeView
         {
             void* transform = nullptr;
+            void* timerTransform = nullptr;
             std::vector<void*> images;
+            Vec2 layoutSize{};
             Color enabled{}, disabled{};
             int maximum = 0;
+            int lastAvailable = -1;
             bool visible = false;
         };
         struct CooldownTrack
@@ -158,8 +161,6 @@ namespace SkillCooldown
             ChargeView charges;
             CooldownTrack eTrack, qTrack;
             BurstEnergyView energy;
-            void* hiddenImage = nullptr;
-            bool imageWasEnabled = false;
         };
         struct Skill
         {
@@ -167,6 +168,13 @@ namespace SkillCooldown
             float remaining = 0;
             float fraction = 1;
             int available = 0, maximum = 0;
+        };
+        struct RowDisplay
+        {
+            Skill e, q;
+            char eText[64]{}, qText[64]{};
+            float energy = -1.0f;
+            bool showCharges = false;
         };
         // UI state is used only from native HUD callbacks. The GUID whitelist
         // is separately protected because logic ticks may use another thread.
@@ -204,14 +212,15 @@ namespace SkillCooldown
             if (g_Party.empty()) g_Controller.store(nullptr);
         }
 
-        bool PartyAvatar(void* avatar)
+        bool PartyAvatar(void* avatar, uint64_t guid)
         {
             if (!avatar) return false;
             // Only inspect a proven AvatarEntity: the GUID offset does not
             // apply to monsters, gadgets or the base Entity class.
             if (Read<void*>(avatar, 0) != Read<void*>(reinterpret_cast<void*>(g_Base), g_Native->layout.AvatarEntityType))
                 return false;
-            const auto guid = Read<uint64_t>(avatar, g_Native->layout.AvatarGuid);
+            if (Read<uint64_t>(avatar, g_Native->layout.AvatarGuid) != guid)
+                return false;
             void* controller = g_Controller.load();
             if (controller)
             {
@@ -221,18 +230,18 @@ namespace SkillCooldown
                 if (!array || count <= 0 || count > 32 ||
                     static_cast<uintptr_t>(count) > Read<uintptr_t>(array, 0x18))
                     return false;
+                std::lock_guard<std::mutex> lock(g_PartyMutex);
                 for (int i = 0; i < count; ++i)
                 {
                     void* row = Read<void*>(array, 0x20 + i * sizeof(void*));
-                    std::lock_guard<std::mutex> lock(g_PartyMutex);
                     const auto it = g_Party.find(row);
-                    if (it != g_Party.end() && guid && it->second == guid) return true;
+                    if (it != g_Party.end() && it->second == guid) return true;
                 }
                 return false;
             }
             std::lock_guard<std::mutex> lock(g_PartyMutex);
             for (const auto& entry : g_Party)
-                if (guid && entry.second == guid) return true;
+                if (entry.second == guid) return true;
             return false;
         }
 
@@ -294,13 +303,6 @@ namespace SkillCooldown
             const int written = _snprintf_s(text, sizeof(text), _TRUNCATE, "%.1f", seconds);
             if (written < 0) { text[0] = 0; return false; }
             return true;
-        }
-
-        void RestoreIcon(Row& row)
-        {
-            if (Alive(row.hiddenImage))
-                g_SetEnabled(row.hiddenImage, row.imageWasEnabled, nullptr);
-            row.hiddenImage = nullptr;
         }
 
         void RemoveOverlay(void* component)
@@ -409,7 +411,6 @@ namespace SkillCooldown
 
         void ClearView(Row& row)
         {
-            RestoreIcon(row);
             RemoveCharges(row.charges);
             RemoveCooldownTrack(row.eTrack);
             RemoveCooldownTrack(row.qTrack);
@@ -629,7 +630,7 @@ namespace SkillCooldown
 
         bool CreateCharges(ChargeView& view, void* parent, void* timerLabel, int maximum)
         {
-            if (Alive(view.transform) && view.maximum == maximum) return true;
+            if (Alive(view.transform) && view.timerTransform == parent && view.maximum == maximum) return true;
             RemoveCharges(view);
             if (maximum < 2 || maximum > 32 || !Alive(parent))
                 return false;
@@ -675,21 +676,20 @@ namespace SkillCooldown
             Rect visual{};
             if (!DiamondBounds(view, parent, visual))
             { RemoveCharges(view); return false; }
+            view.timerTransform = parent;
             view.maximum = maximum;
             return true;
         }
 
-        bool ShowCharges(ChargeView& view, const TextView& timer, const Skill& skill)
+        bool LayoutCharges(ChargeView& view, void* parent)
         {
-            void* parent = Alive(timer.text) ? g_Transform(timer.text, nullptr) : nullptr;
-            if (!CreateCharges(view, parent, timer.text, skill.maximum)) return false;
             Rect timerRect{};
             g_GetRect(&timerRect, parent, nullptr);
-            const Vec3 unit{1, 1, 1};
-            g_SetScale(view.transform, &unit, nullptr);
             if (!std::isfinite(timerRect.x) || !std::isfinite(timerRect.y) ||
                 !std::isfinite(timerRect.width) || !std::isfinite(timerRect.height) || timerRect.height <= 0)
                 return false;
+            const Vec3 unit{1, 1, 1};
+            g_SetScale(view.transform, &unit, nullptr);
             // Give each native sprite a readable size, independent of the
             // battle button template's tiny, curved charge layout. Three
             // diamonds and their gaps occupy 98% of the cooldown diameter.
@@ -703,6 +703,7 @@ namespace SkillCooldown
                 void* image = view.images[i];
                 if (!Alive(image)) return false;
                 void* transform = g_Transform(image, nullptr);
+                if (!Alive(transform)) return false;
                 // Reset our previous scale so repeated updates cannot enlarge
                 // the icons cumulatively. Preserve the native sprite aspect.
                 g_SetScale(transform, &unit, nullptr);
@@ -725,9 +726,37 @@ namespace SkillCooldown
                 if (!std::isfinite(world.x) || !std::isfinite(world.y) || !std::isfinite(world.z))
                     return false;
                 g_SetPosition(transform, &world, nullptr);
+            }
+            return true;
+        }
+
+        bool ShowCharges(ChargeView& view, const TextView& timer, const Skill& skill)
+        {
+            void* parent = timer.placement.transform;
+            if (!Alive(parent) || !CreateCharges(view, parent, timer.text, skill.maximum)) return false;
+            const Vec2 size = timer.placement.size;
+            // The diamonds inherit the timer transform. Moving the row or
+            // the timer leaves their positions relative to the label intact.
+            if (view.layoutSize.x != size.x || view.layoutSize.y != size.y)
+            {
+                view.layoutSize = {};
+                if (!LayoutCharges(view, parent)) return false;
+                view.layoutSize = size;
+            }
+            const int first = view.lastAvailable < 0 ? 0 : std::min(view.lastAvailable, skill.available);
+            const int last = view.lastAvailable < 0 ? view.maximum : std::max(view.lastAvailable, skill.available);
+            for (int i = first; i < last; ++i)
+            {
+                void* image = view.images[i];
+                if (!Alive(image))
+                {
+                    RemoveCharges(view);
+                    return false;
+                }
                 const Color& color = i < skill.available ? view.enabled : view.disabled;
                 g_SetColor(image, &color, nullptr);
             }
+            view.lastAvailable = skill.available;
             SetOverlayVisible(view.transform, view.visible, true);
             return true;
         }
@@ -750,6 +779,8 @@ namespace SkillCooldown
             __except (EXCEPTION_EXECUTE_HANDLER)
             {
                 g_ChargeSources.fill(nullptr);
+                view->layoutSize = {};
+                view->lastAvailable = -1;
                 return false;
             }
         }
@@ -1070,19 +1101,18 @@ namespace SkillCooldown
             return std::isfinite(ratio) && ratio < 1.0f ? std::max(ratio, 0.0f) : -1.0f;
         }
 
-        void StopBurstEnergy(Row& row)
+        void StopBurstEnergy()
         {
             if (!g_EnergyFault) Support::Log("Burst energy display stopped after an invalid native object.");
             g_EnergyFault = true;
-            RemoveBurstEnergy(row.energy);
         }
 
-        float GuardReadBurstEnergy(Row& row, void* component, void* skill)
+        float GuardReadBurstEnergy(void* component, void* skill)
         {
             __try { return ReadBurstEnergy(component, skill); }
             __except (EXCEPTION_EXECUTE_HANDLER)
             {
-                StopBurstEnergy(row);
+                StopBurstEnergy();
                 return -1.0f;
             }
         }
@@ -1111,6 +1141,7 @@ namespace SkillCooldown
         {
             __try
             {
+                if (g_EnergyFault && row.energy.mask) RemoveBurstEnergy(row.energy);
                 const bool prepared = (cooldown >= 0 || energy >= 0) &&
                     GuardPrepareCooldownTrack(row.qTrack, row.q, object, parent, false);
                 const bool visible = prepared && energy >= 0 && UpdateBurstFill(row, object, parent, energy);
@@ -1121,7 +1152,8 @@ namespace SkillCooldown
             }
             __except (EXCEPTION_EXECUTE_HANDLER)
             {
-                StopBurstEnergy(row);
+                StopBurstEnergy();
+                RemoveBurstEnergy(row.energy);
                 UpdateCooldownTrack(row.qTrack, row.q, object, parent, false, cooldown);
             }
         }
@@ -1130,12 +1162,42 @@ namespace SkillCooldown
         {
             Vec2 size{};
             Vec3 position{};
-            if (!text || !CreateText(view, Read<void*>(object, 0xA0), parent) ||
+            if (!*text || !CreateText(view, Read<void*>(object, 0xA0), parent) ||
                 !OverlayGeometry(object, parent, isE, size, position) ||
                 !PlaceLabel(view.placement, size, position)) return ShowText(view, nullptr);
             if (!ShowText(view, text)) return false;
             GuardShowRing(&view, &skill);
             return true;
+        }
+
+        RowDisplay ReadRowDisplay(void* component, const Config::Settings& settings)
+        {
+            RowDisplay display;
+            if (settings.elementalSkill && ReadCooldown(ResolveSkill(component, 1), display.e) &&
+                Format(display.e, display.eText))
+            {
+                display.showCharges = settings.chargeIndicators && ReadCharges(display.e) && display.e.maximum > 1;
+            }
+            void* qState = settings.elementalBurst || settings.burstEnergy ? ResolveSkill(component, 4) : nullptr;
+            if (settings.elementalBurst && ReadCooldown(qState, display.q))
+                Format(display.q, display.qText);
+            if (settings.burstEnergy)
+                display.energy = GuardReadBurstEnergy(component, qState);
+            return display;
+        }
+
+        void RenderRow(void* object, Row& row, const RowDisplay& display)
+        {
+            void* parent = display.eText[0] || display.qText[0] || display.energy >= 0 ?
+                g_Transform(object, nullptr) : nullptr;
+            // Both labels are children of the row, so a natively hidden Q
+            // button or swap-CD parent cannot hide our cooldown label.
+            const bool visibleE = UpdateTimer(row.e, display.e, display.eText, object, parent, true);
+            UpdateCooldownTrack(row.eTrack, row.e, object, parent, true, visibleE ? display.e.fraction : -1.0f);
+            if (!visibleE || !display.showCharges || !GuardShowCharges(&row.charges, &row.e, &display.e))
+                HideCharges(row.charges);
+            const bool visibleQ = UpdateTimer(row.q, display.q, display.qText, object, parent, false);
+            UpdateBurstOverlay(row, object, parent, visibleQ ? display.q.fraction : -1.0f, display.energy);
         }
 
         void UpdateView(void* object, Row& row)
@@ -1149,56 +1211,12 @@ namespace SkillCooldown
             const auto guid = Read<uint64_t>(object, 0x178);
             void* component = Read<void*>(object, 0x188);
             void* avatar = component ? Read<void*>(component, 0x28) : nullptr;
-            if (!guid || guid != row.guid || !PartyAvatar(avatar) || Read<uint64_t>(avatar, g_Native->layout.AvatarGuid) != guid)
+            if (!guid || guid != row.guid || !PartyAvatar(avatar, guid))
             {
                 ClearView(row);
                 return;
             }
-            Skill e, q;
-            // Like the native cooldown adapter, displaying the timer
-            // does not require valid charge metadata. Keep that requirement
-            // only for the optional native charge indicators.
-            void* qState = settings.elementalBurst || settings.burstEnergy ? ResolveSkill(component, 4) : nullptr;
-            const bool hasE = settings.elementalSkill && ReadCooldown(ResolveSkill(component, 1), e);
-            const bool hasQ = settings.elementalBurst && ReadCooldown(qState, q);
-            const bool eCharges = hasE && settings.chargeIndicators && ReadCharges(e);
-            char eText[64]{}, qText[64]{};
-            const bool showE = hasE && Format(e, eText);
-            const bool showQ = hasQ && Format(q, qText);
-            const float energy = settings.burstEnergy ? GuardReadBurstEnergy(row, component, qState) : -1.0f;
-            if (!showE && !showQ && energy < 0)
-            {
-                ShowText(row.e, nullptr);
-                ShowText(row.q, nullptr);
-                SetOverlayVisible(row.eTrack.label, row.eTrack.visible, false);
-                SetOverlayVisible(row.qTrack.label, row.qTrack.visible, false);
-                SetOverlayVisible(row.energy.mask, row.energy.visible, false);
-                HideCharges(row.charges);
-                return;
-            }
-            void* parent = g_Transform(object, nullptr);
-            void* qGlyph = Read<void*>(object, 0x1B0);
-            // Both labels are children of the row, so a natively hidden Q
-            // button or swap-CD parent cannot hide our cooldown label.
-            const bool visibleE = UpdateTimer(row.e, e, showE ? eText : nullptr, object, parent, true);
-            UpdateCooldownTrack(row.eTrack, row.e, object, parent, true, visibleE ? e.fraction : -1.0f);
-            if (!visibleE || !eCharges || e.maximum <= 1 || !GuardShowCharges(&row.charges, &row.e, &e))
-                HideCharges(row.charges);
-            const bool visibleQ = UpdateTimer(row.q, q, showQ ? qText : nullptr, object, parent, false);
-            UpdateBurstOverlay(row, object, parent, visibleQ ? q.fraction : -1.0f, energy);
-            if (visibleQ && !settings.burstEnergy && Alive(qGlyph))
-            {
-                // SetupView caches the burst sprite Image, separate from the Button.
-                row.imageWasEnabled = g_GetEnabled(qGlyph, nullptr);
-                row.hiddenImage = qGlyph;
-                g_SetEnabled(qGlyph, false, nullptr);
-            }
-        }
-
-        void GuardRestore(Row* row)
-        {
-            __try { RestoreIcon(*row); }
-            __except (EXCEPTION_EXECUTE_HANDLER) { row->hiddenImage = nullptr; g_UIFault.store(true); }
+            RenderRow(object, row, ReadRowDisplay(component, settings));
         }
 
         void GuardRemove(TextView* view)
@@ -1216,7 +1234,6 @@ namespace SkillCooldown
         void GuardClear(Row* row)
         {
             // Clean each overlay independently if a retained Unity object is stale.
-            GuardRestore(row);
             GuardRemoveCharges(&row->charges);
             RemoveCooldownTrack(row->eTrack);
             RemoveCooldownTrack(row->qTrack);
@@ -1248,9 +1265,9 @@ namespace SkillCooldown
                 // FadeOutEnd pauses the on-field row while its GameObject remains visible.
                 if (Alive(root) && g_GetActiveInHierarchy(root, nullptr))
                 {
-                    RestoreIcon(*row);
                     row->e.placement.revision = 0;
                     row->q.placement.revision = 0;
+                    row->charges.layoutSize = {};
                     row->eTrack.placement.revision = 0;
                     row->qTrack.placement.revision = 0;
                     row->eTrack.layoutDirty = true;
@@ -1263,12 +1280,16 @@ namespace SkillCooldown
             GuardView(object, row, true);
         }
 
-        void RefreshRow(void* object, uint64_t guid)
+        Row& RefreshRow(void* object, uint64_t guid)
         {
             Row& row = g_Rows[object];
-            if (row.guid != guid) GuardView(object, &row, true);
-            row.guid = guid;
-            RememberParty(object, guid);
+            if (row.guid != guid)
+            {
+                GuardView(object, &row, true);
+                RememberParty(object, guid);
+                row.guid = guid;
+            }
+            return row;
         }
 
         void __fastcall HookSetup(void* object, uint64_t guid, void* method)
@@ -1300,7 +1321,7 @@ namespace SkillCooldown
             __except (EXCEPTION_EXECUTE_HANDLER) { g_UIFault.store(true); }
         }
 
-        void RefreshDisabledRows(void* controller, bool restore)
+        void RefreshDisabledRows(void* controller)
         {
             void* list = Read<void*>(controller, g_Native->layout.TeamRows);
             const int count = list ? Read<int>(list, 0x18) : 0;
@@ -1309,31 +1330,28 @@ namespace SkillCooldown
             {
                 void* object = ListEntry(list, i);
                 if (!Alive(object) || g_GetEnabled(object, nullptr)) continue;
-                auto it = g_Rows.find(object);
-                if (restore)
-                {
-                    if (it != g_Rows.end()) GuardRestore(&it->second);
-                    continue;
-                }
                 const auto guid = Read<uint64_t>(object, 0x178);
                 // Discover the current row even when attaching after HUD setup,
                 // including a one-character party with no enabled row callbacks.
+                Row* row = nullptr;
                 if (guid && !g_UIFault.load())
+                    row = &RefreshRow(object, guid);
+                else
                 {
-                    RefreshRow(object, guid);
-                    it = g_Rows.find(object);
+                    const auto it = g_Rows.find(object);
+                    if (it != g_Rows.end()) row = &it->second;
                 }
-                if (it == g_Rows.end()) continue;
+                if (!row) continue;
                 void* gameObject = g_GameObject(object, nullptr);
                 const bool hidden = !guid || !Alive(gameObject) ||
                     !g_GetActiveInHierarchy(gameObject, nullptr);
-                GuardView(object, &it->second, hidden);
+                GuardView(object, row, hidden);
             }
         }
 
-        void GuardDisabledRows(void* controller, bool restore)
+        void GuardDisabledRows(void* controller)
         {
-            __try { RefreshDisabledRows(controller, restore); }
+            __try { RefreshDisabledRows(controller); }
             __except (EXCEPTION_EXECUTE_HANDLER)
             {
                 if (!g_UIFault.exchange(true))
@@ -1348,19 +1366,14 @@ namespace SkillCooldown
             // SetupAnimator/FadeOutEnd disable the on-field MonoTeamBtn, so
             // Unity no longer calls its Update. Refresh only those paused rows
             // from the live UI controller; leave the native behaviour disabled.
-            GuardDisabledRows(controller, true);
             g_UpdateTeam(controller, method);
-            GuardDisabledRows(controller, false);
+            GuardDisabledRows(controller);
         }
 
         void __fastcall HookUpdate(void* object, void* method)
         {
-            // Return our temporary glyph override before native refresh. The
-            // native button's energy/availability decision runs normally.
-            auto it = g_Rows.find(object);
-            if (it != g_Rows.end()) GuardRestore(&it->second);
             g_Update(object, method);
-            it = g_Rows.find(object);
+            auto it = g_Rows.find(object);
             if (it == g_Rows.end() && !g_UIFault.load())
             {
                 // Also support attaching after the native main page is built.
