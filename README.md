@@ -48,14 +48,10 @@ PE 版本头或任一必需函数入口不匹配时停止初始化，并写入 D
 
 推送到 `master` 和 PR 只进行构建、UPX 压缩及校验，并保留构建附件，不发布 Release。
 
-在 GitHub **Actions → Build and release → Run workflow** 可以手动构建。`branch` 可填写仓库内的分支名（例如 `ref`），留空则构建下拉菜单选中的分支。`version` 留空时使用所选源码的基础版本。填写 `branch` 的运行只生成 Actions 构建产物。
-
-需要发版时，在下拉菜单选择默认分支，留空 `branch`，在 `version` 中输入三段版本号，例如 `1.1.0`。全部检查与 ZIP 上传成功后，工作流自动创建 tag `v1.1.0` 并公开 Release。
+在 GitHub **Actions → Build and release → Run workflow**，用分支下拉菜单选择包含新版工作流的分支，再填写三段 `version`，例如 `1.1.0`。选 `master` 会发布正式版 `v1.1.0`。选其他分支会公开发布 Pre-release `v1.1.0-preview.<提交哈希前12位>`，正式版保留 Latest 标记。
 
 Release 仅上传成品 `DisplayCD-版本号.zip`，ZIP 内只包含 `DisplayCD.dll` 和 `config.ini`。商城信息、安装脚本、哈希及压缩校验报告保留在 Actions 的构建产物中，保存 14 天，需要时可单独下载。
 
-普通构建使用 `config.ini` 和 `store/metadata.json` 中的基础版本，两处需保持一致。手动发布输入的版本覆盖本次产物的版本，不会改写源码配置。已发布的相同版本会跳过重复发布；如果同版本存在未完成的草稿，工作流会停止并保留草稿供检查，不覆盖已有附件。
-
-构建日志中的插件版本、包内配置、商城信息、ZIP 文件名与 Release tag 使用同一版本。
+普通构建使用 `config.ini` 和 `store/metadata.json` 中的基础版本，两处需保持一致。手动输入的三段版本号用于插件、配置、商城信息和 ZIP 文件名，预发布后缀用于 GitHub tag 和标题。遇到已公开的同名 tag 时跳过发布，遇到未完成的同名草稿时停止并保留草稿供检查。
 
 构建环境使用 Visual Studio 2026／v145；UPX 固定为 5.2.0，并校验官方发布附件的 SHA256。Release 先建立为草稿，全部附件上传成功后才公开。工作流使用仓库自带的 `GITHUB_TOKEN`，仅发布任务具有 `contents: write` 权限，无需额外配置个人令牌。

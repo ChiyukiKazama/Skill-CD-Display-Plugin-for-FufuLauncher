@@ -7,18 +7,16 @@ on:
     branches: [master]
   workflow_dispatch:
     inputs:
-      branch:
-        description: 'Source branch override for a build-only run'
-        type: string
       version:
-        description: 'Three-part version such as 1.1.0 (required to publish)'
+        description: 'Three-part version such as 1.1.0'
+        required: true
         type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.branch && format('refs/heads/{0}', inputs.branch) || github.ref }}
+  group: displaycd-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -34,7 +32,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.branch && format('refs/heads/{0}', inputs.branch) || '' }}
           persist-credentials: false
 
       - name: Resolve version and tag
@@ -81,13 +78,14 @@ jobs:
 
   release:
     needs: build
-    if: >-
-      github.event_name == 'workflow_dispatch' && !inputs.branch && inputs.version != '' &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.version != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+    concurrency:
+      group: displaycd-publication
+      cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -104,22 +102,46 @@ jobs:
           SOURCE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          # Preserve published versions. Only an explicit manual run may publish.
-          if state=$(gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" --jq '.draft' 2>release-lookup-error.log); then
-            if [[ "$state" == "false" ]]; then
-              echo "Release $RELEASE_TAG already exists; skipping duplicate publication."
-              exit 0
-            fi
+          label="$RELEASE_VERSION"
+          prerelease=false
+          latest=true
+          if [[ "$GITHUB_REF" != 'refs/heads/master' ]]; then
+            label="$RELEASE_VERSION-preview.${SOURCE_SHA:0:12}"
+            RELEASE_TAG="v$label"
+            prerelease=true
+            latest=false
+          fi
+
+          states=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$RELEASE_TAG\") | .draft")
+          if grep -Fxq true <<< "$states"; then
             echo "::error::An unpublished draft for $RELEASE_TAG exists. Remove or finish that draft before publishing this version."
             exit 1
-          elif ! grep -q 'HTTP 404' release-lookup-error.log; then
-            cat release-lookup-error.log >&2
-            exit 1
+          fi
+          if grep -Fxq false <<< "$states"; then
+            echo "Release $RELEASE_TAG already exists. Skipping duplicate publication."
+            exit 0
           fi
           archive="dist/DisplayCD-$RELEASE_VERSION.zip"
           test -f "$archive"
+          if [[ "$prerelease" == true ]]; then
+            tag_ref="refs/tags/$RELEASE_TAG"
+            tag_sha=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$RELEASE_TAG" --jq ".[] | select(.ref == \"$tag_ref\") | .object.sha")
+            if [[ -z "$tag_sha" ]]; then
+              gh api "repos/$GH_REPO/git/refs" -f ref="$tag_ref" -f sha="$SOURCE_SHA" --silent
+            elif [[ "$tag_sha" != "$SOURCE_SHA" ]]; then
+              echo "::error::Preview tag $RELEASE_TAG points to a different commit."
+              exit 1
+            fi
+          fi
           # Only the finished ZIP is attached; auxiliary files stay in Actions artifacts.
           gh release create "$RELEASE_TAG" "$archive" \
-            --target "$SOURCE_SHA" --title "DisplayCD $RELEASE_VERSION" \
-            --draft --generate-notes
-          gh release edit "$RELEASE_TAG" --draft=false --latest
+            --target "$SOURCE_SHA" --title "DisplayCD $label" \
+            --draft --prerelease="$prerelease" --generate-notes
+          if [[ "$prerelease" == true ]]; then
+            tag_sha=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.sha')
+            if [[ "$tag_sha" != "$SOURCE_SHA" ]]; then
+              echo "::error::Preview tag $RELEASE_TAG changed. Draft retained."
+              exit 1
+            fi
+          fi
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease="$prerelease" --latest="$latest"
