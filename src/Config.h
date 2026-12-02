@@ -15,5 +15,6 @@ namespace Config
     // Complete snapshots are published atomically; HUD callbacks never read files.
     Settings Get();
     Settings Parse(std::string text);
-    void Reload(const std::filesystem::path& path);
+    unsigned long Reload(const std::filesystem::path& path);
+    unsigned long Watch(const std::filesystem::path& path);
 }

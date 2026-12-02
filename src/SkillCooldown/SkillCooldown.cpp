@@ -141,7 +141,6 @@ namespace SkillCooldown
             OverlayPlacement placement;
             float fraction = -1;
             bool visible = false;
-            bool layoutDirty = false;
         };
         struct BurstEnergyView
         {
@@ -795,12 +794,13 @@ namespace SkillCooldown
 
         bool LabelBounds(void* anchor, void* parent, Rect& bounds, float& depth, bool naturalSize)
         {
-            if (BoundsInRow(anchor, parent, bounds, depth)) return true;
-            if (!naturalSize || !Alive(anchor) || !Alive(parent)) return false;
-            // A solo on-field row has no sibling template. Its inactive/zero-scale
-            // glyph still provides a native Rect and a stable centre in the row.
+            if (!Alive(anchor) || !Alive(parent)) return false;
             Rect rect{};
             g_GetRect(&rect, anchor, nullptr);
+            if (TransformBounds(anchor, parent, rect, bounds, depth)) return true;
+            if (!naturalSize) return false;
+            // A solo on-field row has no sibling template. Its inactive/zero-scale
+            // glyph still provides a native Rect and a stable centre in the row.
             if (!std::isfinite(rect.x) || !std::isfinite(rect.y) ||
                 !std::isfinite(rect.width) || !std::isfinite(rect.height) ||
                 rect.width <= 0 || rect.height <= 0) return false;
@@ -814,72 +814,109 @@ namespace SkillCooldown
             return true;
         }
 
-        bool MeasureOverlay(void* object, void* parent, bool isE, Vec2& size, Vec3& local, bool naturalSize = false)
+        struct LabelGeometry
         {
-            void* glyph = Read<void*>(object, 0x1B0);
-            void* icon = Read<void*>(object, 0x58);
-            void* anchor = isE ? icon : glyph;
-            if (!Alive(anchor)) return false;
-            Rect rect{};
-            float depth = 0;
-            void* transform = g_Transform(anchor, nullptr);
-            if (!LabelBounds(transform, parent, rect, depth, naturalSize)) return false;
-            if (!g_RectTransformClass) g_RectTransformClass = Read<void*>(transform, 0);
-            size = {rect.width, rect.height};
-            local = {rect.x + rect.width * 0.5f, rect.y + rect.height * 0.5f, depth};
-            if (isE)
+            Vec2 size{};
+            Vec3 position{};
+            bool valid = false;
+        };
+        struct RowGeometry
+        {
+            void* parent = nullptr;
+            LabelGeometry e, q;
+        };
+
+        bool MeasureLabelBounds(void* component, void* parent, Rect& bounds, float& depth, bool naturalSize)
+        {
+            __try
             {
-                Rect qBounds{};
-                float qDepth = 0;
-                if (!Alive(glyph) || !LabelBounds(g_Transform(glyph, nullptr), parent, qBounds, qDepth, naturalSize))
-                    return false;
-                // Use the burst glyph's center and diameter for both labels.
-                // The avatar portrait's center is vertically offset from it.
-                size = {qBounds.width, qBounds.height};
-                local.y = qBounds.y + qBounds.height * 0.5f;
-                local.z = qDepth;
-                const float left = std::fmin(rect.x, qBounds.x - qBounds.width * 0.25f);
-                // Reserve the native Q label's complete width. Its glyph can
-                // already be left of the portrait; portrait-only placement
-                // puts E and Q on top of each other in that layout.
-                local.x = left - qBounds.height * 0.1f - size.x * 0.75f;
+                if (!Alive(component)) return false;
+                void* transform = g_Transform(component, nullptr);
+                if (!LabelBounds(transform, parent, bounds, depth, naturalSize)) return false;
+                if (!g_RectTransformClass) g_RectTransformClass = Read<void*>(transform, 0);
+                return true;
             }
-            return true;
+            __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
         }
 
-        bool OverlayGeometry(void* object, void* parent, bool isE, Vec2& size, Vec3& anchoredPosition)
+        void MeasureOverlay(void* object, void* parent, LabelGeometry* e, LabelGeometry* q, bool naturalSize = false)
         {
-            if (!Alive(parent)) return false;
-            Vec3 local{};
-            if (!MeasureOverlay(object, parent, isE, size, local))
+            const bool measureE = e && !e->valid;
+            const bool measureQ = q && !q->valid;
+            if (!measureE && !measureQ) return;
+
+            void* glyph = Read<void*>(object, 0x1B0);
+            Rect bounds{};
+            float depth = 0;
+            if (!MeasureLabelBounds(glyph, parent, bounds, depth, naturalSize)) return;
+            const Vec2 size{bounds.width, bounds.height};
+            const Vec3 center{bounds.x + bounds.width * 0.5f, bounds.y + bounds.height * 0.5f, depth};
+            if (measureQ) *q = {size, center, true};
+            if (measureE)
             {
-                bool measured = false;
+                void* icon = Read<void*>(object, 0x58);
+                Rect portrait{};
+                float portraitDepth = 0;
+                if (!MeasureLabelBounds(icon, parent, portrait, portraitDepth, naturalSize)) return;
+                // Use the glyph's height and centre, but keep E clear of both
+                // the portrait and the full width of the Q timer.
+                const float left = std::fmin(portrait.x, bounds.x - size.x * 0.25f);
+                *e = {size, {left - size.y * 0.1f - size.x * 0.75f, center.y, center.z}, true};
+            }
+        }
+
+        RowGeometry MeasureRowGeometry(void* object, bool needE, bool needQ)
+        {
+            RowGeometry geometry;
+            if (!needE && !needQ) return geometry;
+            void* parent = g_Transform(object, nullptr);
+            if (!Alive(parent)) return geometry;
+            geometry.parent = parent;
+            auto* e = needE ? &geometry.e : nullptr;
+            auto* q = needQ ? &geometry.q : nullptr;
+            const auto needsGeometry = [&] { return (e && !e->valid) || (q && !q->valid); };
+            MeasureOverlay(object, parent, e, q);
+            if (needsGeometry())
+            {
                 void* controller = g_Controller.load();
                 void* list = controller ? Read<void*>(controller, g_Native->layout.TeamRows) : nullptr;
                 const int count = list ? Read<int>(list, 0x18) : 0;
                 // Use the same prefab's local geometry, never a teammate's world
                 // position. The current row's own transform still selects its slot.
-                for (int i = 0; i < count && count <= 32 && !measured; ++i)
+                for (int i = 0; i < count && count <= 32 && needsGeometry(); ++i)
                 {
                     void* peer = ListEntry(list, i);
                     if (peer == object || !Alive(peer)) continue;
                     void* peerObject = g_GameObject(peer, nullptr);
                     if (!Alive(peerObject) || !g_GetActiveInHierarchy(peerObject, nullptr)) continue;
-                    measured = MeasureOverlay(peer, g_Transform(peer, nullptr), isE, size, local);
+                    MeasureOverlay(peer, g_Transform(peer, nullptr), e, q);
                 }
-                if (!measured && !MeasureOverlay(object, parent, isE, size, local, true)) return false;
+                if (needsGeometry()) MeasureOverlay(object, parent, e, q, true);
             }
+            if (!geometry.e.valid && !geometry.q.valid) return geometry;
             // CenterOverlay uses fixed center anchors and pivot. Unity uses
             // a zero anchor origin when the parent is a plain Transform.
             Rect rect{};
             if (g_RectTransformClass && Read<void*>(parent, 0) == g_RectTransformClass)
                 g_GetRect(&rect, parent, nullptr);
-            size.x *= 1.5f;
-            anchoredPosition = {local.x - (rect.x + rect.width * 0.5f),
-                                local.y - (rect.y + rect.height * 0.5f), local.z};
-            return std::isfinite(size.x) && std::isfinite(size.y) &&
-                std::isfinite(anchoredPosition.x) && std::isfinite(anchoredPosition.y) &&
-                std::isfinite(anchoredPosition.z);
+            for (auto* label : {&geometry.e, &geometry.q})
+            {
+                if (!label->valid) continue;
+                label->size.x *= 1.5f;
+                auto& position = label->position;
+                position.x -= rect.x + rect.width * 0.5f;
+                position.y -= rect.y + rect.height * 0.5f;
+                label->valid = std::isfinite(label->size.x) && std::isfinite(label->size.y) &&
+                    std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z);
+            }
+            return geometry;
+        }
+
+        RowGeometry GuardRowGeometry(void* object, bool needE, bool needQ)
+        {
+            // The row or a fallback peer can disappear during a HUD rebuild.
+            __try { return MeasureRowGeometry(object, needE, needQ); }
+            __except (EXCEPTION_EXECUTE_HANDLER) { return {}; }
         }
 
         bool PlaceLabel(OverlayPlacement& placement, const Vec2& size, const Vec3& position)
@@ -912,21 +949,13 @@ namespace SkillCooldown
             return Alive(image) && Alive(mask);
         }
 
-        bool PrepareCooldownTrack(CooldownTrack& track, const TextView& timer, void* object, void* parent, bool isE)
+        bool PrepareCooldownTrack(CooldownTrack& track, const TextView& timer, void* object, void* parent,
+                                  const LabelGeometry& geometry)
         {
-            const bool cached = Alive(track.label) && Alive(track.ring) && Alive(track.image) &&
-                Alive(track.mask) && Alive(track.placement.transform);
-            if (cached && !track.layoutDirty && !timer.visible) return true;
-            Vec2 size = timer.placement.size;
-            Vec3 position = timer.placement.anchoredPosition;
-            if (!Alive(parent) || (!timer.visible && !OverlayGeometry(object, parent, isE, size, position)))
-                return false;
-            if (cached)
-            {
-                if (!PlaceLabel(track.placement, size, position)) return false;
-                track.layoutDirty = false;
-                return true;
-            }
+            if (!geometry.valid) return false;
+            if (Alive(track.label) && Alive(track.ring) && Alive(track.image) &&
+                Alive(track.mask) && Alive(track.placement.transform))
+                return PlaceLabel(track.placement, geometry.size, geometry.position);
             RemoveCooldownTrack(track);
             void* source = Read<void*>(object, 0xA0); // MonoTeamBtn._changeAvatarCD
             if (!Alive(source)) return false;
@@ -952,7 +981,7 @@ namespace SkillCooldown
             g_SetEnabled(track.label, false, nullptr);
             CenterOverlay(transform);
             track.placement.transform = transform;
-            if (!PlaceLabel(track.placement, size, position))
+            if (!PlaceLabel(track.placement, geometry.size, geometry.position))
             {
                 RemoveCooldownTrack(track);
                 return false;
@@ -966,9 +995,10 @@ namespace SkillCooldown
             return true;
         }
 
-        bool GuardPrepareCooldownTrack(CooldownTrack& track, const TextView& timer, void* object, void* parent, bool isE)
+        bool GuardPrepareCooldownTrack(CooldownTrack& track, const TextView& timer, void* object, void* parent,
+                                       const LabelGeometry& geometry)
         {
-            __try { return PrepareCooldownTrack(track, timer, object, parent, isE); }
+            __try { return PrepareCooldownTrack(track, timer, object, parent, geometry); }
             __except (EXCEPTION_EXECUTE_HANDLER) { RemoveCooldownTrack(track); return false; }
         }
 
@@ -988,9 +1018,9 @@ namespace SkillCooldown
         }
 
         void UpdateCooldownTrack(CooldownTrack& track, const TextView& timer, void* object, void* parent,
-                                 bool isE, float fraction)
+                                 const LabelGeometry& geometry, float fraction)
         {
-            const bool prepared = fraction >= 0 && GuardPrepareCooldownTrack(track, timer, object, parent, isE);
+            const bool prepared = fraction >= 0 && GuardPrepareCooldownTrack(track, timer, object, parent, geometry);
             ShowCooldownTrack(track, prepared ? fraction : -1.0f);
         }
 
@@ -1152,13 +1182,14 @@ namespace SkillCooldown
             return true;
         }
 
-        void UpdateBurstOverlay(Row& row, void* object, void* parent, float cooldown, float energy)
+        void UpdateBurstOverlay(Row& row, void* object, void* parent, const LabelGeometry& geometry,
+                                float cooldown, float energy)
         {
             __try
             {
                 if (g_EnergyFault && row.energy.mask) RemoveBurstEnergy(row.energy);
                 const bool prepared = (cooldown >= 0 || energy >= 0) &&
-                    GuardPrepareCooldownTrack(row.qTrack, row.q, object, parent, false);
+                    GuardPrepareCooldownTrack(row.qTrack, row.q, object, parent, geometry);
                 const bool visible = prepared && energy >= 0 && UpdateBurstFill(row, object, parent, energy);
                 // An inverted mask at zero fills the entire track after cooldown.
                 const float track = cooldown >= 0 ? cooldown : (visible ? 0.0f : -1.0f);
@@ -1169,17 +1200,15 @@ namespace SkillCooldown
             {
                 StopBurstEnergy();
                 RemoveBurstEnergy(row.energy);
-                UpdateCooldownTrack(row.qTrack, row.q, object, parent, false, cooldown);
+                UpdateCooldownTrack(row.qTrack, row.q, object, parent, geometry, cooldown);
             }
         }
 
-        bool UpdateTimer(TextView& view, const Skill& skill, const char* text, void* object, void* parent, bool isE)
+        bool UpdateTimer(TextView& view, const Skill& skill, const char* text, void* object, void* parent,
+                         const LabelGeometry& geometry)
         {
-            Vec2 size{};
-            Vec3 position{};
-            if (!*text || !CreateText(view, Read<void*>(object, 0xA0), parent) ||
-                !OverlayGeometry(object, parent, isE, size, position) ||
-                !PlaceLabel(view.placement, size, position)) return ShowText(view, nullptr);
+            if (!*text || !geometry.valid || !CreateText(view, Read<void*>(object, 0xA0), parent) ||
+                !PlaceLabel(view.placement, geometry.size, geometry.position)) return ShowText(view, nullptr);
             GuardShowRing(&view, &skill);
             return ShowText(view, text);
         }
@@ -1202,16 +1231,16 @@ namespace SkillCooldown
 
         void RenderRow(void* object, Row& row, const RowDisplay& display)
         {
-            void* parent = display.eText[0] || display.qText[0] || display.energy >= 0 ?
-                g_Transform(object, nullptr) : nullptr;
+            const auto geometry = GuardRowGeometry(object, display.eText[0] != 0, display.qText[0] || display.energy >= 0);
+            void* parent = geometry.parent;
             // Both labels are children of the row, so a natively hidden Q
             // button or swap-CD parent cannot hide our cooldown label.
-            const bool visibleE = UpdateTimer(row.e, display.e, display.eText, object, parent, true);
-            UpdateCooldownTrack(row.eTrack, row.e, object, parent, true, visibleE ? display.e.fraction : -1.0f);
+            const bool visibleE = UpdateTimer(row.e, display.e, display.eText, object, parent, geometry.e);
+            UpdateCooldownTrack(row.eTrack, row.e, object, parent, geometry.e, visibleE ? display.e.fraction : -1.0f);
             if (!visibleE || !display.showCharges || !GuardShowCharges(&row.charges, &row.e, &display.e))
                 HideCharges(row.charges);
-            const bool visibleQ = UpdateTimer(row.q, display.q, display.qText, object, parent, false);
-            UpdateBurstOverlay(row, object, parent, visibleQ ? display.q.fraction : -1.0f, display.energy);
+            const bool visibleQ = UpdateTimer(row.q, display.q, display.qText, object, parent, geometry.q);
+            UpdateBurstOverlay(row, object, parent, geometry.q, visibleQ ? display.q.fraction : -1.0f, display.energy);
         }
 
         void UpdateView(void* object, Row& row)
@@ -1277,18 +1306,7 @@ namespace SkillCooldown
             {
                 void* root = g_GameObject(object, nullptr);
                 // FadeOutEnd pauses the on-field row while its GameObject remains visible.
-                if (Alive(root) && g_GetActiveInHierarchy(root, nullptr))
-                {
-                    row->e.placement.revision = 0;
-                    row->q.placement.revision = 0;
-                    row->charges.layoutSize = {};
-                    row->eTrack.placement.revision = 0;
-                    row->qTrack.placement.revision = 0;
-                    row->eTrack.layoutDirty = true;
-                    row->qTrack.layoutDirty = true;
-                    row->energy.trackRing = nullptr;
-                    return;
-                }
+                if (Alive(root) && g_GetActiveInHierarchy(root, nullptr)) return;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {}
             GuardView(object, row, true);

@@ -1,10 +1,10 @@
 // Copyright (c) FufuLauncher Dev Team. AGPL-3.0.
 #include "Config.h"
+#include <Windows.h>
 #include <atomic>
-#include <fstream>
+#include <memory>
 #include <sstream>
 #include <cctype>
-#include <iterator>
 
 namespace Config
 {
@@ -28,6 +28,18 @@ namespace Config
             if (value == "1" || value == "true") return true;
             if (value == "0" || value == "false") return false;
             return fallback;
+        }
+
+        bool ChangedFile(const BYTE* buffer, const std::wstring& name)
+        {
+            for (;;)
+            {
+                const auto* change = reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(buffer);
+                if (change->FileNameLength == name.size() * sizeof(wchar_t) &&
+                    _wcsnicmp(change->FileName, name.c_str(), name.size()) == 0) return true;
+                if (!change->NextEntryOffset) return false;
+                buffer += change->NextEntryOffset;
+            }
         }
     }
     Settings Parse(std::string text)
@@ -66,15 +78,87 @@ namespace Config
         const auto bits = current.load(std::memory_order_relaxed);
         return {bool(bits & 1), bool(bits & 2), bool(bits & 4), bool(bits & 8)};
     }
-    void Reload(const std::filesystem::path& path)
+    unsigned long Reload(const std::filesystem::path& path)
     {
-        std::ifstream input(path, std::ios::binary);
-        if (!input) return; // A missing/transiently locked file keeps the last snapshot.
-        std::string text((std::istreambuf_iterator<char>(input)), {});
-        if (input.bad()) return;
+        std::string text;
+        {
+            const HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (handle == INVALID_HANDLE_VALUE) return GetLastError();
+            const std::unique_ptr<void, decltype(&CloseHandle)> file(handle, CloseHandle);
+            char buffer[4096];
+            for (;;)
+            {
+                DWORD count = 0;
+                if (!ReadFile(handle, buffer, sizeof(buffer), &count, nullptr)) return GetLastError();
+                if (count == 0) break;
+                text.append(buffer, count);
+            }
+        }
         const auto settings = Parse(std::move(text));
         current.store(unsigned(settings.elementalSkill) | (unsigned(settings.elementalBurst) << 1) |
             (unsigned(settings.chargeIndicators) << 2) | (unsigned(settings.burstEnergy) << 3),
             std::memory_order_relaxed);
+        return ERROR_SUCCESS;
+    }
+
+    unsigned long Watch(const std::filesystem::path& path)
+    {
+        const auto name = path.filename().wstring();
+        const HANDLE handle = CreateFileW(path.parent_path().c_str(), FILE_LIST_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) return GetLastError();
+        const std::unique_ptr<void, decltype(&CloseHandle)> directory(handle, CloseHandle);
+        alignas(DWORD) BYTE buffer[4096];
+        constexpr DWORD filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
+        // Coalesce truncate/write/rename bursts before opening the destination.
+        constexpr DWORD settleMs = 75;
+        ULONGLONG reloadAt = GetTickCount64() + settleMs;
+        OVERLAPPED request{};
+        bool pending = false;
+        try
+        {
+            for (;;)
+            {
+                if (!pending)
+                {
+                    request = {};
+                    if (!ReadDirectoryChangesW(handle, buffer, sizeof(buffer), FALSE, filter, nullptr, &request, nullptr))
+                        return GetLastError();
+                    pending = true;
+                }
+                const auto now = GetTickCount64();
+                const DWORD timeout = !reloadAt ? INFINITE : reloadAt > now ? static_cast<DWORD>(reloadAt - now) : 0;
+                DWORD received = 0;
+                const DWORD status = GetOverlappedResultEx(handle, &request, &received, timeout, FALSE) ?
+                    ERROR_SUCCESS : GetLastError();
+                if (status != WAIT_TIMEOUT)
+                {
+                    pending = false;
+                    if (status != ERROR_SUCCESS && status != ERROR_NOTIFY_ENUM_DIR) return status;
+                    if (status == ERROR_NOTIFY_ENUM_DIR || received == 0 || ChangedFile(buffer, name))
+                    {
+                        reloadAt = GetTickCount64() + settleMs;
+                        continue;
+                    }
+                }
+                if (reloadAt && GetTickCount64() >= reloadAt)
+                {
+                    const auto error = Reload(path);
+                    reloadAt = error == ERROR_SHARING_VIOLATION ? GetTickCount64() + 100 : 0;
+                }
+            }
+        }
+        catch (...)
+        {
+            if (pending)
+            {
+                DWORD received = 0;
+                CancelIoEx(handle, &request);
+                GetOverlappedResult(handle, &request, &received, TRUE);
+            }
+            throw;
+        }
     }
 }

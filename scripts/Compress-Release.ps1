@@ -9,18 +9,10 @@ $work=[IO.Path]::GetFullPath($WorkDirectory)
 if (Test-Path -LiteralPath $work) { throw "Compression directory already exists: $work" }
 [IO.Directory]::CreateDirectory($work) | Out-Null
 if (-not $UpxPath) {
-    # Pin the same UPX version used by local compression verification.
     $upxVersion='5.2.0'
-    $headers=@{ 'User-Agent'='DisplayCD-release'; 'Accept'='application/vnd.github+json' }
-    if ($env:GH_TOKEN) { $headers.Authorization="Bearer $env:GH_TOKEN" }
-    $release=Invoke-RestMethod -Uri "https://api.github.com/repos/upx/upx/releases/tags/v$upxVersion" -Headers $headers
-    $asset=@($release.assets | Where-Object name -eq "upx-$upxVersion-win64.zip")
-    if ($asset.Count -ne 1 -or $asset[0].digest -notmatch '^sha256:([0-9a-fA-F]{64})$') {
-        throw 'UPX release asset or its published SHA256 is missing.'
-    }
-    $expectedHash=$Matches[1]
+    $expectedHash='b471ebf1b7f20f4a89150264ed9a008a2a5bfd247f3c6d1184a75bb59ca08f5d'
     $archive=Join-Path $work 'upx.zip'
-    Invoke-WebRequest -Uri $asset[0].browser_download_url -OutFile $archive
+    Invoke-WebRequest -Uri "https://github.com/upx/upx/releases/download/v$upxVersion/upx-$upxVersion-win64.zip" -OutFile $archive
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expectedHash) { throw 'UPX archive checksum mismatch.' }
     Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $work 'upx')
     $UpxPath=Join-Path $work "upx/upx-$upxVersion-win64/upx.exe"
@@ -36,9 +28,9 @@ if ($LASTEXITCODE -ne 0) { throw 'UPX compression failed.' }
 & $UpxPath --test $packed
 if ($LASTEXITCODE -ne 0) { throw 'UPX integrity test failed.' }
 & $UpxPath --decompress -o $unpacked $packed
-if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $unpacked).Length -ne $originalSize) { throw 'UPX decompression failed.' }
+if ($LASTEXITCODE -ne 0) { throw 'UPX decompression failed.' }
 # UPX rebuilds PE import hints and drops debug records, so the unpacked file
-# need not have the original file hash. Test the actual packed Windows loader.
+# can differ in size and hash. Test the actual packed Windows loader.
 & (Get-Process -Id $PID).Path -NoProfile -File (Join-Path $PSScriptRoot 'Test-DllLoad.ps1') -DllPath $packed
 if ($LASTEXITCODE -ne 0) { throw 'Compressed DLL load check failed.' }
 $packedSize=(Get-Item -LiteralPath $packed).Length

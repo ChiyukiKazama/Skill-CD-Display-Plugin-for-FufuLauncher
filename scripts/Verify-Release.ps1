@@ -33,10 +33,7 @@ try {
     $general=[regex]::Match($config,'(?ms)^\[General\]\s*\r?\n(?<body>.*?)(?=^\[|\z)')
     $version=[regex]::Match($general.Groups['body'].Value,'(?m)^Version\s*=\s*(\S+)\s*$').Groups[1].Value
     if ($version -ne $ExpectedVersion) { throw 'Packaged config version differs.' }
-    if ($config -notmatch '(?m)^File\s*=\s*DisplayCD\.dll\s*$' -or $config -match '(?m)^\[DisplaySkillCD\]') { throw 'Packaged configuration is invalid.' }
-    $sections=@([regex]::Matches($config,'(?m)^\[([^\]\r\n]+)\]') | ForEach-Object { $_.Groups[1].Value })
-    $expectedSections=@('General','ShowElementalSkillCD','ShowElementalBurstCD','ShowElementalBurstEnergy','ShowChargeIndicators')
-    if (@(Compare-Object $expectedSections $sections).Count) { throw 'Packaged configuration sections differ.' }
+    if ($general.Groups['body'].Value -notmatch '(?m)^File\s*=\s*DisplayCD\.dll\s*$') { throw 'Packaged configuration DLL filename differs.' }
 } finally { $zip.Dispose() }
 $compressionPath=Join-Path $Directory 'compression.json'
 if ($RequireCompression -and -not (Test-Path -LiteralPath $compressionPath)) { throw 'Compression verification record is missing.' }

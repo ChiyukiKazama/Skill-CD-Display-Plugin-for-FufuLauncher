@@ -3,6 +3,7 @@
 #include "Support.h"
 #include "HookSetupGuard.h"
 #include "SkillCooldown/SkillCooldown.h"
+#include <cstdio>
 #include <cwchar>
 #include <exception>
 
@@ -30,12 +31,11 @@ namespace
                 if (!guard) { Support::Log("Inactive: timed out waiting for shared hook setup."); return 0; }
                 if (!SkillCooldown::Init(executableName)) return 0;
             }
-            Support::Log("DisplayCD " DISPLAYCD_VERSION " initialized; configuration reload interval: 250 ms.");
-            for (;;)
-            {
-                Sleep(250);
-                Config::Reload(config);
-            }
+            Support::Log("DisplayCD " DISPLAYCD_VERSION " initialized.");
+            const auto error = Config::Watch(config);
+            char message[112]{};
+            sprintf_s(message, "Configuration watcher stopped (Win32 error %lu). Keeping the last settings.", error);
+            Support::Log(message);
         }
         catch (const std::exception& error) { Support::Log(error.what()); }
         return 0;
