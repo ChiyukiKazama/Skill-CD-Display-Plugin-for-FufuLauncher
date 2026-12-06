@@ -160,6 +160,8 @@ namespace SkillCooldown
             ChargeView charges;
             CooldownTrack eTrack, qTrack;
             BurstEnergyView energy;
+            bool pendingClear = false;
+            ULONGLONG cooldownUntil = 0;
         };
         struct Skill
         {
@@ -949,7 +951,7 @@ namespace SkillCooldown
             return Alive(image) && Alive(mask);
         }
 
-        bool PrepareCooldownTrack(CooldownTrack& track, const TextView& timer, void* object, void* parent,
+        bool PrepareCooldownTrack(CooldownTrack& track, const TextView&, void* object, void* parent,
                                   const LabelGeometry& geometry)
         {
             if (!geometry.valid) return false;
@@ -991,7 +993,6 @@ namespace SkillCooldown
             g_SetEnabled(track.mask, true, nullptr);
             g_SetMaskReverse(track.mask, !Read<bool>(track.mask, 0x69), nullptr); // SmoothMask.m_ReverseMask
             g_SetActive(g_GameObject(track.ring, nullptr), true, nullptr);
-            if (Alive(timer.placement.transform)) g_SetAsLastSibling(timer.placement.transform, nullptr);
             return true;
         }
 
@@ -1031,6 +1032,13 @@ namespace SkillCooldown
             {
                 if (!view.mask) return false;
                 if (Alive(view.mask)) return true;
+            }
+            // Keep the live clone when the game rebuilds _progressFill during
+            // UI transitions; re-cloning every frame freezes the game.
+            if (view.sourceMask && Alive(view.mask) && Alive(g_Transform(view.mask, nullptr)))
+            {
+                view.sourceMask = mask;
+                return true;
             }
             RemoveBurstEnergy(view);
 
@@ -1121,20 +1129,20 @@ namespace SkillCooldown
             if (!config) return -1.0f;
             const int type = Read<int>(config, layout.SpecialEnergyType);
             constexpr int mavuika = 1, skirk = 2;
-            float ratio;
             if (type == mavuika || type == skirk)
             {
-                constexpr int maxSpecialEnergy = 77, currentSpecialEnergy = 1007;
-                const float capacity = g_GetFightProp(component, maxSpecialEnergy, nullptr);
-                if (!std::isfinite(capacity) || capacity <= 0) return -1.0f;
-                ratio = g_GetFightProp(component, currentSpecialEnergy, nullptr) / capacity;
+                // GetFightProp (BCPGAILPDCL) takes an object, not a fight-prop id;
+                // passing 77 dereferences junk. Disabled until re-verified.
+                return -1.0f;
             }
             else if (type || Read<int>(config, layout.OtherSpecialEnergyType))
                 return -1.0f;
             else
-                ratio = g_GetBurstEnergy(component, nullptr);
-            // The native team button supplies the ready artwork.
-            return std::isfinite(ratio) && ratio < 1.0f ? std::max(ratio, 0.0f) : -1.0f;
+            {
+                const float ratio = g_GetBurstEnergy(component, nullptr);
+                // The native team button supplies the ready artwork.
+                return std::isfinite(ratio) && ratio < 1.0f ? std::max(ratio, 0.0f) : -1.0f;
+            }
         }
 
         void StopBurstEnergy()
@@ -1165,14 +1173,7 @@ namespace SkillCooldown
             if (!PrepareBurstEnergy(row, mask, parent)) return false;
             if (view.trackRing != track.ring || view.trackRevision != track.placement.revision)
             {
-                const bool trackChanged = view.trackRing != track.ring;
                 if (!PlaceBurstEnergy(view, parent, track)) return false;
-                if (trackChanged)
-                {
-                    // Draw the fill over the track and the digits above both.
-                    g_SetAsLastSibling(g_Transform(view.mask, nullptr), nullptr);
-                    if (Alive(row.q.placement.transform)) g_SetAsLastSibling(row.q.placement.transform, nullptr);
-                }
             }
             if (view.fraction != fraction)
             {
@@ -1240,11 +1241,16 @@ namespace SkillCooldown
             if (!visibleE || !display.showCharges || !GuardShowCharges(&row.charges, &row.e, &display.e))
                 HideCharges(row.charges);
             const bool visibleQ = UpdateTimer(row.q, display.q, display.qText, object, parent, geometry.q);
+            // Freeze burst overlays on disabled rows: hierarchy changes during
+            // canvas rebuilds (menus, rewards) caused the freeze.
+            if (!g_GetEnabled(object, nullptr)) return;
             UpdateBurstOverlay(row, object, parent, geometry.q, visibleQ ? display.q.fraction : -1.0f, display.energy);
         }
 
         void UpdateView(void* object, Row& row)
         {
+            // Cooldown after a clear: row state flickers during UI transitions.
+            if (GetTickCount64() < row.cooldownUntil) return;
             const auto settings = Config::Get();
             if ((!settings.elementalSkill && !settings.elementalBurst && !settings.burstEnergy) || g_UIFault.load())
             {
@@ -1257,6 +1263,7 @@ namespace SkillCooldown
             if (!guid || guid != row.guid || !PartyAvatar(avatar, guid))
             {
                 ClearView(row);
+                row.cooldownUntil = GetTickCount64() + 1500;
                 return;
             }
             RenderRow(object, row, ReadRowDisplay(component, settings));
@@ -1283,6 +1290,9 @@ namespace SkillCooldown
             RemoveBurstEnergy(row->energy);
             GuardRemove(&row->e);
             GuardRemove(&row->q);
+            // Rows flicker during UI transitions; rebuilding right after a clear
+            // becomes a Destroy/Instantiate storm that freezes the game.
+            row->cooldownUntil = GetTickCount64() + 1500;
         }
 
         void GuardView(void* object, Row* row, bool clear)
@@ -1309,7 +1319,9 @@ namespace SkillCooldown
                 if (Alive(root) && g_GetActiveInHierarchy(root, nullptr)) return;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) {}
-            GuardView(object, row, true);
+            // Defer to the next safe Update: clearing during OnDisable
+            // propagation corrupts Unity's activation iteration.
+            row->pendingClear = true;
         }
 
         Row& RefreshRow(void* object, uint64_t guid)
@@ -1317,7 +1329,8 @@ namespace SkillCooldown
             Row& row = g_Rows[object];
             if (row.guid != guid)
             {
-                GuardView(object, &row, true);
+                // Setup/Bind run while the game rebuilds the HUD; clear in Update.
+                row.pendingClear = true;
                 RememberParty(object, guid);
                 row.guid = guid;
             }
@@ -1327,7 +1340,7 @@ namespace SkillCooldown
         void __fastcall HookSetup(void* object, uint64_t guid, void* method)
         {
             auto it = g_Rows.find(object);
-            if (it != g_Rows.end()) GuardView(object, &it->second, true);
+            if (it != g_Rows.end()) it->second.pendingClear = true;
             g_Setup(object, guid, method);
             RefreshRow(object, guid);
         }
@@ -1374,10 +1387,18 @@ namespace SkillCooldown
                     if (it != g_Rows.end()) row = &it->second;
                 }
                 if (!row) continue;
+                if (row->cooldownUntil > GetTickCount64()) continue;
+                if (row->pendingClear)
+                {
+                    row->pendingClear = false;
+                    GuardClear(row);
+                }
                 void* gameObject = g_GameObject(object, nullptr);
                 const bool hidden = !guid || !Alive(gameObject) ||
                     !g_GetActiveInHierarchy(gameObject, nullptr);
-                GuardView(object, row, hidden);
+                // GuardClear arms the cooldown so flickering rows cannot rebuild.
+                if (hidden) GuardClear(row);
+                else GuardView(object, row, false);
             }
         }
 
@@ -1412,7 +1433,16 @@ namespace SkillCooldown
                 DiscoverRow(object);
                 it = g_Rows.find(object);
             }
-            if (it != g_Rows.end()) GuardView(object, &it->second, false);
+            if (it != g_Rows.end())
+            {
+                // Update is the safe window for clears queued by Setup/Bind/Disable.
+                if (it->second.pendingClear)
+                {
+                    it->second.pendingClear = false;
+                    GuardClear(&it->second);
+                }
+                GuardView(object, &it->second, false);
+            }
         }
 
         void __fastcall HookDisable(void* object, void* method)
@@ -1425,12 +1455,8 @@ namespace SkillCooldown
 
         void __fastcall HookDestroy(void* object, void* method)
         {
-            auto it = g_Rows.find(object);
-            if (it != g_Rows.end())
-            {
-                GuardView(object, &it->second, true);
-                g_Rows.erase(it);
-            }
+            // Clones die with their parent row; avoid SetActive/Destroy inside OnDestroy.
+            g_Rows.erase(object);
             RememberParty(object, 0);
             g_Destroy(object, method);
         }
