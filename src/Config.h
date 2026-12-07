@@ -11,6 +11,7 @@ namespace Config
         bool elementalBurst = true;
         bool chargeIndicators = true;
         bool burstEnergy = true;
+        bool alwaysShowBurstIcon = false;
     };
     // Complete snapshots are published atomically; HUD callbacks never read files.
     Settings Get();

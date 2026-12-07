@@ -70,13 +70,14 @@ namespace Config
             else if (section == "showelementalburstcd") result.elementalBurst = Boolean(value, result.elementalBurst);
             else if (section == "showchargeindicators") result.chargeIndicators = Boolean(value, result.chargeIndicators);
             else if (section == "showelementalburstenergy") result.burstEnergy = Boolean(value, result.burstEnergy);
+            else if (section == "alwaysshowelementalbursticon") result.alwaysShowBurstIcon = Boolean(value, result.alwaysShowBurstIcon);
         }
         return result;
     }
     Settings Get()
     {
         const auto bits = current.load(std::memory_order_relaxed);
-        return {bool(bits & 1), bool(bits & 2), bool(bits & 4), bool(bits & 8)};
+        return {bool(bits & 1), bool(bits & 2), bool(bits & 4), bool(bits & 8), bool(bits & 16)};
     }
     unsigned long Reload(const std::filesystem::path& path)
     {
@@ -97,7 +98,8 @@ namespace Config
         }
         const auto settings = Parse(std::move(text));
         current.store(unsigned(settings.elementalSkill) | (unsigned(settings.elementalBurst) << 1) |
-            (unsigned(settings.chargeIndicators) << 2) | (unsigned(settings.burstEnergy) << 3),
+            (unsigned(settings.chargeIndicators) << 2) | (unsigned(settings.burstEnergy) << 3) |
+            (unsigned(settings.alwaysShowBurstIcon) << 4),
             std::memory_order_relaxed);
         return ERROR_SUCCESS;
     }
