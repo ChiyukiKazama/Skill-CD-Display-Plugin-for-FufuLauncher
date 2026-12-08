@@ -586,13 +586,55 @@ namespace SkillCooldown
             return Alive(label) ? g_FindTransform(label, g_StringNew("CDMask"), nullptr) : nullptr;
         }
 
-        void* FindCooldownMask(void* ringObject, void* labelObject)
+        void* NamedRingComponent(void* component, const char* name)
         {
-            void* mask = g_ComponentByName(ringObject, g_StringNew("UnityEngine.UI.SmoothMask"), nullptr);
-            return Alive(mask) ? mask : g_ComponentByName(labelObject, g_StringNew("UnityEngine.UI.SmoothMask"), nullptr);
+            return g_ComponentByName(g_GameObject(component, nullptr),
+                g_StringNew(name), nullptr);
         }
 
-        void ShowRing(TextView& view, const Skill& skill)
+        void* RingImage(void* ring)
+        {
+            void* type = Read<void*>(reinterpret_cast<void*>(g_Base), g_Native->ChargeImageType);
+            if (type)
+            {
+                void* image = g_ComponentByType(ring, type);
+                if (Alive(image)) return image;
+            }
+            return NamedRingComponent(ring, "UnityEngine.UI.Image");
+        }
+
+        void* FindCooldownMask(void* ring, void* label, void* row)
+        {
+            // Read the class from the team's native SmoothMask, never retain the
+            // scene object. The typed component lookup takes a Component receiver.
+            static void* maskClass = nullptr;
+            if (!maskClass)
+            {
+                void* button = Read<void*>(row, 0x50);
+                void* fill = Alive(button) ? Read<void*>(button, 0x58) : nullptr;
+                if (Alive(fill)) maskClass = Read<void*>(fill, 0);
+            }
+            if (maskClass)
+            {
+                for (void* component : {ring, label})
+                {
+                    void* mask = g_ComponentByType(component, maskClass);
+                    if (Alive(mask)) return mask;
+                }
+            }
+            for (void* component : {ring, label})
+            {
+                void* mask = NamedRingComponent(component, "UnityEngine.UI.SmoothMask");
+                if (Alive(mask))
+                {
+                    maskClass = Read<void*>(mask, 0);
+                    return mask;
+                }
+            }
+            return nullptr;
+        }
+
+        void ShowRing(TextView& view, const Skill& skill, void* row)
         {
             if (!g_ComponentByName || !g_SetMaskFill || !Alive(view.text)) return;
             if (!view.ringAttempted)
@@ -602,7 +644,7 @@ namespace SkillCooldown
                 if (!Alive(view.ring)) return;
                 void* ringObject = g_GameObject(view.ring, nullptr);
                 g_SetActive(ringObject, true, nullptr);
-                void* image = g_ComponentByName(ringObject, g_StringNew("UnityEngine.UI.Image"), nullptr);
+                void* image = RingImage(view.ring);
                 if (Alive(image))
                 {
                     g_SetEnabled(image, true, nullptr);
@@ -615,7 +657,7 @@ namespace SkillCooldown
                     color.a = std::isfinite(color.a) && color.a > 0 ? color.a + (1 - color.a) * lift : 1;
                     g_SetColor(image, &color, nullptr);
                 }
-                view.ringMask = FindCooldownMask(ringObject, g_GameObject(view.text, nullptr));
+                view.ringMask = FindCooldownMask(view.ring, view.text, row);
                 if (Alive(view.ringMask)) g_SetEnabled(view.ringMask, true, nullptr);
             }
             // Preserve the native ring's RectTransform. Its diameter intentionally
@@ -627,9 +669,9 @@ namespace SkillCooldown
             }
         }
 
-        void GuardShowRing(TextView* view, const Skill* skill)
+        void GuardShowRing(TextView* view, const Skill* skill, void* row)
         {
-            __try { ShowRing(*view, *skill); }
+            __try { ShowRing(*view, *skill, row); }
             __except (EXCEPTION_EXECUTE_HANDLER)
             {
                 // The decorative ring must not stop valid cooldown digits.
@@ -1003,26 +1045,27 @@ namespace SkillCooldown
             return true;
         }
 
-        bool FindTrackParts(void* label, void* transform, void*& ring, void*& image, void*& mask)
+        bool FindTrackParts(void* row, void* label, void* transform, void*& ring, void*& image, void*& mask)
         {
             ring = FindCooldownRing(transform);
             if (!Alive(ring)) return false;
             void* ringObject = g_GameObject(ring, nullptr);
             if (!Alive(ringObject)) return false;
-            image = g_ComponentByName(ringObject, g_StringNew("UnityEngine.UI.Image"), nullptr);
-            mask = FindCooldownMask(ringObject, g_GameObject(label, nullptr));
+            image = RingImage(ring);
+            mask = FindCooldownMask(ring, label, row);
             return Alive(image) && Alive(mask);
         }
 
         bool PrepareCooldownTrack(CooldownTrack& track, const TextView&, void* object, void* parent,
-                                  const LabelGeometry& geometry)
+                                  const LabelGeometry& geometry, bool& ringSetupAvailable)
         {
             if (!geometry.valid) return false;
             if (Alive(track.label) && Alive(track.ring) && Alive(track.image) &&
                 Alive(track.mask) && Alive(track.placement.transform))
                 return PlaceLabel(track.placement, geometry.size, geometry.position);
             void* source = Read<void*>(object, 0xA0); // MonoTeamBtn._changeAvatarCD
-            if (!Alive(source) || track.failedTemplate == source) return false;
+            if (!Alive(source) || track.failedTemplate == source || !ringSetupAvailable) return false;
+            ringSetupAvailable = false;
             RemoveCooldownTrack(track);
             track.failedTemplate = source;
 
@@ -1031,14 +1074,14 @@ namespace SkillCooldown
             void* sourceRing = nullptr;
             void* image = nullptr;
             void* mask = nullptr;
-            if (!FindTrackParts(source, g_Transform(source, nullptr), sourceRing, image, mask)) return false;
+            if (!FindTrackParts(object, source, g_Transform(source, nullptr), sourceRing, image, mask)) return false;
 
             // Keep the native ring and its mask together, including templates
             // that store the mask on the label. The track only draws the arc.
             track.label = CloneOverlay(source, parent, source);
             if (!track.label) return false;
             void* transform = g_Transform(track.label, nullptr);
-            if (!FindTrackParts(track.label, transform, track.ring, track.image, track.mask))
+            if (!FindTrackParts(object, track.label, transform, track.ring, track.image, track.mask))
             {
                 RemoveCooldownTrack(track);
                 track.failedTemplate = source;
@@ -1064,9 +1107,9 @@ namespace SkillCooldown
         }
 
         bool GuardPrepareCooldownTrack(CooldownTrack& track, const TextView& timer, void* object, void* parent,
-                                       const LabelGeometry& geometry)
+                                       const LabelGeometry& geometry, bool& ringSetupAvailable)
         {
-            __try { return PrepareCooldownTrack(track, timer, object, parent, geometry); }
+            __try { return PrepareCooldownTrack(track, timer, object, parent, geometry, ringSetupAvailable); }
             __except (EXCEPTION_EXECUTE_HANDLER) { RemoveCooldownTrack(track); return false; }
         }
 
@@ -1086,9 +1129,9 @@ namespace SkillCooldown
         }
 
         void UpdateCooldownTrack(CooldownTrack& track, const TextView& timer, void* object, void* parent,
-                                 const LabelGeometry& geometry, float fraction)
+                                 const LabelGeometry& geometry, float fraction, bool& ringSetupAvailable)
         {
-            const bool prepared = fraction >= 0 && GuardPrepareCooldownTrack(track, timer, object, parent, geometry);
+            const bool prepared = fraction >= 0 && GuardPrepareCooldownTrack(track, timer, object, parent, geometry, ringSetupAvailable);
             ShowCooldownTrack(track, prepared ? fraction : -1.0f);
         }
 
@@ -1338,7 +1381,7 @@ namespace SkillCooldown
         }
 
         void UpdateBurstOverlay(Row& row, void* object, const RowGeometry& geometry,
-                                float cooldown, float energy, bool alwaysShowIcon)
+                                float cooldown, float energy, bool alwaysShowIcon, bool& ringSetupAvailable)
         {
             __try
             {
@@ -1351,7 +1394,7 @@ namespace SkillCooldown
                 void* previousFill = row.energy.mask;
                 void* previousIcon = row.icon.image;
                 const bool prepared = (cooldown >= 0 || showEnergy || showIcon) &&
-                    GuardPrepareCooldownTrack(row.qTrack, row.q, object, geometry.parent, geometry.q);
+                    GuardPrepareCooldownTrack(row.qTrack, row.q, object, geometry.parent, geometry.q, ringSetupAvailable);
                 const bool visible = prepared && showEnergy && UpdateBurstFill(row, object, geometry.parent, energy);
                 const bool iconVisible = prepared && showIcon && PrepareBurstIcon(row, object, geometry.parent, cooldown >= 0);
                 // Restore draw order only when a new sibling was instantiated.
@@ -1375,16 +1418,24 @@ namespace SkillCooldown
                 RemoveBurstEnergy(row.energy);
                 GuardRemoveOverlay(row.icon.image);
                 row.icon = {};
-                UpdateCooldownTrack(row.qTrack, row.q, object, geometry.parent, geometry.q, cooldown);
+                UpdateCooldownTrack(row.qTrack, row.q, object, geometry.parent, geometry.q, cooldown, ringSetupAvailable);
             }
         }
 
         bool UpdateTimer(TextView& view, const Skill& skill, const char* text, void* object, void* parent,
-                         const LabelGeometry& geometry)
+                         const LabelGeometry& geometry, bool& ringSetupAvailable)
         {
-            if (!*text || !geometry.valid || !CreateText(view, Read<void*>(object, 0xA0), parent) ||
+            if (!*text || !geometry.valid) return ShowText(view, nullptr);
+            void* source = Read<void*>(object, 0xA0);
+            if (!Alive(view.text) || !Alive(view.placement.transform) || !view.ringAttempted)
+            {
+                if (!Alive(source) || source == view.failedTemplate || !ringSetupAvailable)
+                    return ShowText(view, nullptr);
+                ringSetupAvailable = false;
+            }
+            if (!CreateText(view, source, parent) ||
                 !PlaceLabel(view.placement, geometry.size, geometry.position)) return ShowText(view, nullptr);
-            GuardShowRing(&view, &skill);
+            GuardShowRing(&view, &skill, object);
             return ShowText(view, text);
         }
 
@@ -1407,18 +1458,20 @@ namespace SkillCooldown
 
         void RenderRow(void* object, Row& row, const RowDisplay& display)
         {
+            // Split cold E/Q ring setup across row updates. Live overlays bypass this gate.
+            bool ringSetupAvailable = true;
             const auto geometry = GuardRowGeometry(object, display.eText[0] != 0,
                 display.qText[0] || display.energy >= 0 || display.alwaysShowBurstIcon);
             void* parent = geometry.parent;
             // Both labels are children of the row, so a natively hidden Q
             // button or swap-CD parent cannot hide our cooldown label.
-            const bool visibleE = UpdateTimer(row.e, display.e, display.eText, object, parent, geometry.e);
-            UpdateCooldownTrack(row.eTrack, row.e, object, parent, geometry.e, visibleE ? display.e.fraction : -1.0f);
+            const bool visibleE = UpdateTimer(row.e, display.e, display.eText, object, parent, geometry.e, ringSetupAvailable);
+            UpdateCooldownTrack(row.eTrack, row.e, object, parent, geometry.e, visibleE ? display.e.fraction : -1.0f, ringSetupAvailable);
             if (!visibleE || !display.showCharges || !GuardShowCharges(&row.charges, &row.e, &display.e))
                 HideCharges(row.charges);
-            const bool visibleQ = UpdateTimer(row.q, display.q, display.qText, object, parent, geometry.q);
+            const bool visibleQ = UpdateTimer(row.q, display.q, display.qText, object, parent, geometry.q, ringSetupAvailable);
             UpdateBurstOverlay(row, object, geometry, visibleQ ? display.q.fraction : -1.0f, display.energy,
-                display.alwaysShowBurstIcon);
+                display.alwaysShowBurstIcon, ringSetupAvailable);
         }
 
         void UpdateView(void* object, Row& row)
