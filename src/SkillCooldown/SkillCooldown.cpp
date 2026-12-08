@@ -25,10 +25,20 @@ namespace SkillCooldown
         const Patterns::SkillCooldownProfile* g_Native = nullptr;
         struct Vec2 { float x, y; };
         struct Vec3 { float x, y, z; };
+        struct Matrix
+        {
+            float m[16]; // Unity Matrix4x4 stores contiguous columns.
+            Vec3 Point(Vec3 p) const
+            {
+                return {m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12],
+                        m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13],
+                        m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14]};
+            }
+        };
         struct alignas(16) Vec4 { float x, y, z, w; };
         struct Rect { float x, y, width, height; };
         struct alignas(16) Color { float r, g, b, a; };
-        struct alignas(16) Encoded { uint64_t words[2]; };
+        struct alignas(16) Encoded { std::array<uint64_t, 2> words; };
         static_assert(sizeof(Vec2) == 8 && sizeof(Vec3) == 12 && sizeof(Encoded) == 16);
 
         using Unary = void(__fastcall*)(void*, void*);
@@ -100,6 +110,9 @@ namespace SkillCooldown
         GetBool g_IsEnergySkillButtonActive = nullptr;
         GetFloat g_GetCanvasGroupAlpha = nullptr;
         Unary g_SetAsLastSibling = nullptr;
+        using GetMatrix = void(__fastcall*)(void*, Matrix*, void*);
+        GetMatrix g_LocalToWorld = nullptr, g_WorldToLocal = nullptr;
+        void (__fastcall* g_SkillSpriteLoaded)(void*, void*, void*) = nullptr;
         std::array<void*, 33> g_ChargeSources{};
         uintptr_t g_Base = 0, g_End = 0;
         std::atomic<bool> g_UIFault{false};
@@ -114,6 +127,7 @@ namespace SkillCooldown
         };
         struct TextView
         {
+            void* failedTemplate = nullptr;
             void* text = nullptr;
             char last[64] = {};
             OverlayPlacement placement;
@@ -136,6 +150,7 @@ namespace SkillCooldown
         };
         struct CooldownTrack
         {
+            void* failedTemplate = nullptr;
             void* label = nullptr;
             void* ring = nullptr;
             void* image = nullptr;
@@ -147,7 +162,6 @@ namespace SkillCooldown
         struct BurstEnergyView
         {
             uint64_t avatarGuid = 0;
-            ULONGLONG retryAfter = 0;
             void* sourceMask = nullptr;
             void* mask = nullptr;
             Rect artwork{};
@@ -157,6 +171,12 @@ namespace SkillCooldown
             float fraction = -1;
             bool visible = false;
         };
+        struct CooldownSample
+        {
+            void* state = nullptr;
+            float remaining = 0;
+            std::array<uint64_t, 2> words{};
+        };
         struct Row
         {
             uint64_t guid = 0;
@@ -164,7 +184,17 @@ namespace SkillCooldown
             ChargeView charges;
             CooldownTrack eTrack, qTrack;
             BurstEnergyView energy;
+            CooldownSample eSample, qSample;
+            struct EnergySample
+            {
+                const void* properties = nullptr;
+                int type = 0;
+                float ratio = -1;
+                Encoded current{}, capacity{};
+            } sample;
+            void* pendingSpriteButton = nullptr;
             struct BurstIcon {
+                void* failedSprite = nullptr;
                 void* image = nullptr;
                 void* sprite = nullptr;
                 void* ring = nullptr;
@@ -224,7 +254,24 @@ namespace SkillCooldown
             if (g_Party.empty()) g_Controller.store(nullptr);
         }
 
-        bool PartyAvatar(void* avatar, uint64_t guid)
+        void RetryMissingTemplates(Row& row)
+        {
+            if (!row.energy.mask) row.energy.sourceMask = nullptr;
+            row.e.failedTemplate = row.q.failedTemplate = nullptr;
+            row.eTrack.failedTemplate = row.qTrack.failedTemplate = nullptr;
+            row.icon.failedSprite = nullptr;
+            row.pendingSpriteButton = nullptr;
+        }
+
+        void AdoptRow(void* object, Row& row, uint64_t guid)
+        {
+            if (row.guid == guid) return;
+            RememberParty(object, guid);
+            row.guid = guid;
+            RetryMissingTemplates(row);
+        }
+
+        bool PartyAvatar(void* object, void* avatar, uint64_t guid)
         {
             if (!avatar) return false;
             // Only inspect a proven AvatarEntity: the GUID offset does not
@@ -242,13 +289,9 @@ namespace SkillCooldown
                 if (!array || count <= 0 || count > 32 ||
                     static_cast<uintptr_t>(count) > Read<uintptr_t>(array, 0x18))
                     return false;
-                std::lock_guard<std::mutex> lock(g_PartyMutex);
+                // The caller read guid and the skill component from this exact row.
                 for (int i = 0; i < count; ++i)
-                {
-                    void* row = Read<void*>(array, 0x20 + i * sizeof(void*));
-                    const auto it = g_Party.find(row);
-                    if (it != g_Party.end() && it->second == guid) return true;
-                }
+                    if (Read<void*>(array, 0x20 + i * sizeof(void*)) == object) return true;
                 return false;
             }
             std::lock_guard<std::mutex> lock(g_PartyMutex);
@@ -271,7 +314,7 @@ namespace SkillCooldown
             return g_Resolve(component, static_cast<int>(slot), nullptr);
         }
 
-        bool ReadCooldown(void* state, Skill& result)
+        bool ReadCooldown(void* state, CooldownSample& sample, Skill& result)
         {
             result = {};
             result.state = state;
@@ -279,7 +322,9 @@ namespace SkillCooldown
             if (!remaining) return false;
             Encoded value{};
             remaining(&value, result.state, nullptr);
-            result.remaining = g_DecodeFloat(&value, nullptr);
+            if (sample.state != state || sample.words != value.words)
+                sample = {state, g_DecodeFloat(&value, nullptr), value.words};
+            result.remaining = sample.remaining;
             if (std::isfinite(result.remaining) && result.remaining > 0)
             {
                 // Skill-state slot 18 is the native remaining/total cooldown
@@ -454,16 +499,17 @@ namespace SkillCooldown
         bool CreateText(TextView& view, void* source, void* parent)
         {
             if (Alive(view.text) && Alive(view.placement.transform)) return true;
+            if (!Alive(source) || source == view.failedTemplate) return false;
             RemoveText(view);
             view.text = CloneOverlay(source, parent, source);
-            if (!view.text) return false;
+            if (!view.text) { view.failedTemplate = source; return false; }
             g_Alignment(view.text, 4, nullptr); // MiddleCenter, inherited native font/material.
             g_SetEnabled(view.text, true, nullptr);
             // The clone has its own visibility, independent of the swap label's tint.
             const Color white{1, 1, 1, 1};
             g_SetColor(view.text, &white, nullptr);
             void* transform = g_Transform(view.text, nullptr);
-            if (!Alive(transform)) { RemoveText(view); return false; }
+            if (!Alive(transform)) { RemoveText(view); view.failedTemplate = source; return false; }
             CenterOverlay(transform);
             view.placement.transform = transform;
             return true;
@@ -493,13 +539,14 @@ namespace SkillCooldown
                 !std::isfinite(rect.width) || !std::isfinite(rect.height) ||
                 rect.width <= 0 || rect.height <= 0) return false;
             float right = 0, top = 0;
+            Matrix toWorld{}, toParent{};
+            g_LocalToWorld(anchor, &toWorld, nullptr);
+            g_WorldToLocal(parent, &toParent, nullptr);
             for (unsigned i = 0; i < 4; ++i)
             {
                 const Vec3 corner{rect.x + ((i & 1) ? rect.width : 0),
                                   rect.y + ((i & 2) ? rect.height : 0), 0};
-                Vec3 world{}, local{};
-                g_TransformPoint(&world, anchor, &corner, nullptr);
-                g_InversePoint(&local, parent, &world, nullptr);
+                const Vec3 local = toParent.Point(toWorld.Point(corner));
                 if (!std::isfinite(local.x) || !std::isfinite(local.y) || !std::isfinite(local.z))
                     return false;
                 if (!i) { bounds.x = right = local.x; bounds.y = top = local.y; }
@@ -974,9 +1021,10 @@ namespace SkillCooldown
             if (Alive(track.label) && Alive(track.ring) && Alive(track.image) &&
                 Alive(track.mask) && Alive(track.placement.transform))
                 return PlaceLabel(track.placement, geometry.size, geometry.position);
-            RemoveCooldownTrack(track);
             void* source = Read<void*>(object, 0xA0); // MonoTeamBtn._changeAvatarCD
-            if (!Alive(source)) return false;
+            if (!Alive(source) || track.failedTemplate == source) return false;
+            RemoveCooldownTrack(track);
+            track.failedTemplate = source;
 
             // An incomplete template can be encountered on consecutive HUD
             // updates. Verify its parts before paying for a native clone.
@@ -993,6 +1041,7 @@ namespace SkillCooldown
             if (!FindTrackParts(track.label, transform, track.ring, track.image, track.mask))
             {
                 RemoveCooldownTrack(track);
+                track.failedTemplate = source;
                 return false;
             }
             const Color gray{0.04f, 0.04f, 0.04f, 0.79f};
@@ -1002,6 +1051,7 @@ namespace SkillCooldown
             if (!PlaceLabel(track.placement, geometry.size, geometry.position))
             {
                 RemoveCooldownTrack(track);
+                track.failedTemplate = source;
                 return false;
             }
             g_SetEnabled(track.image, true, nullptr);
@@ -1009,6 +1059,7 @@ namespace SkillCooldown
             g_SetEnabled(track.mask, true, nullptr);
             g_SetMaskReverse(track.mask, !Read<bool>(track.mask, 0x69), nullptr); // SmoothMask.m_ReverseMask
             g_SetActive(g_GameObject(track.ring, nullptr), true, nullptr);
+            track.failedTemplate = nullptr;
             return true;
         }
 
@@ -1053,7 +1104,7 @@ namespace SkillCooldown
                     view.sourceMask = mask;
                     return true;
                 }
-                if (view.sourceMask == mask && GetTickCount64() < view.retryAfter) return false;
+                if (!view.mask && view.sourceMask == mask) return false;
             }
             RemoveBurstEnergy(view);
 
@@ -1065,9 +1116,6 @@ namespace SkillCooldown
                 nativeRect.width <= 0 || nativeRect.height <= 0) return false;
             view.sourceMask = mask;
             view.avatarGuid = row.guid;
-            // A live template can finish loading in place. Pace failed allocations on the
-            // existing HUD callback until the template is usable again.
-            view.retryAfter = GetTickCount64() + 1000;
 
             // Instantiate the native charge artwork, separate from the battle button.
             view.mask = CloneOverlay(mask, parent, row.qTrack.label);
@@ -1117,7 +1165,6 @@ namespace SkillCooldown
                 return false;
             }
             g_SetEnabled(view.mask, true, nullptr);
-            view.retryAfter = 0;
             return true;
         }
 
@@ -1157,7 +1204,7 @@ namespace SkillCooldown
             return true;
         }
 
-        float ReadBurstEnergy(void* component, void* skill)
+        float ReadBurstEnergy(Row::EnergySample& sample, void* component, void* skill)
         {
             if (!component || !skill || g_EnergyFault) return -1.0f;
             const auto& layout = g_Native->layout;
@@ -1165,24 +1212,28 @@ namespace SkillCooldown
             if (!config) return -1.0f;
             const int type = Read<int>(config, layout.SpecialEnergyType);
             constexpr int mavuika = 1, skirk = 2;
-            float ratio;
-            if (type == mavuika || type == skirk)
-            {
-                const auto* props = Read<const uint8_t*>(component, layout.FightProperties);
-                if (!props) return -1.0f;
-                // Copy the 16-byte numerator of the native special-energy ratio (fight prop 1007).
-                // The source field can be unaligned. Decode an aligned local as the game does.
-                Encoded current;
-                std::memcpy(&current, props + layout.CurrentSpecialEnergy, sizeof(current));
-                const float capacity = type == mavuika ? 200.0f : 100.0f;
-                ratio = g_DecodeFloat(&current, nullptr) / capacity;
-            }
-            else if (type || Read<int>(config, layout.OtherSpecialEnergyType))
+            const bool special = type == mavuika || type == skirk;
+            if (!special && (type || Read<int>(config, layout.OtherSpecialEnergyType)))
                 return -1.0f;
-            else
-                ratio = g_GetBurstEnergy(component, nullptr);
-
-            return std::isfinite(ratio) ? std::clamp(ratio, 0.0f, 1.0f) : -1.0f;
+            // A redirected ordinary getter can depend on additional state.
+            if (!special && Read<uint8_t>(reinterpret_cast<void*>(g_Base), layout.BurstEnergyRedirectFlag))
+            {
+                sample.properties = nullptr;
+                const float ratio = g_GetBurstEnergy(component, nullptr);
+                return std::isfinite(ratio) ? std::clamp(ratio, 0.0f, 1.0f) : -1.0f;
+            }
+            const auto* props = Read<const uint8_t*>(component, layout.FightProperties);
+            if (!props) return special ? -1.0f : 0.0f;
+            Encoded current{}, capacity{};
+            std::memcpy(&current, props + (special ? layout.CurrentSpecialEnergy : layout.CurrentEnergy), sizeof(current));
+            if (!special) std::memcpy(&capacity, props + layout.EnergyCapacity, sizeof(capacity));
+            if (props == sample.properties && type == sample.type &&
+                !std::memcmp(&current, &sample.current, sizeof(current)) &&
+                !std::memcmp(&capacity, &sample.capacity, sizeof(capacity))) return sample.ratio;
+            const float ratio = special ? g_DecodeFloat(&current, nullptr) / (type == mavuika ? 200.0f : 100.0f)
+                                        : g_GetBurstEnergy(component, nullptr);
+            sample = {props, type, std::isfinite(ratio) ? std::clamp(ratio, 0.0f, 1.0f) : -1.0f, current, capacity};
+            return sample.ratio;
         }
 
         void StopBurstEnergy()
@@ -1191,9 +1242,9 @@ namespace SkillCooldown
             g_EnergyFault = true;
         }
 
-        float GuardReadBurstEnergy(void* component, void* skill)
+        float GuardReadBurstEnergy(Row::EnergySample& sample, void* component, void* skill)
         {
-            __try { return ReadBurstEnergy(component, skill); }
+            __try { return ReadBurstEnergy(sample, component, skill); }
             __except (EXCEPTION_EXECUTE_HANDLER)
             {
                 StopBurstEnergy();
@@ -1244,9 +1295,10 @@ namespace SkillCooldown
                 if (!Alive(sprite)) return false;
                 if (!Alive(icon.image))
                 {
+                    if (icon.failedSprite == sprite) return false;
                     icon = {};
                     icon.image = CloneOverlay(source, parent, row.qTrack.label);
-                    if (!icon.image) return false;
+                    if (!icon.image) { icon.failedSprite = sprite; return false; }
                     CenterOverlay(g_Transform(icon.image, nullptr));
                     g_SetEnabled(icon.image, true, nullptr);
                 }
@@ -1336,20 +1388,20 @@ namespace SkillCooldown
             return ShowText(view, text);
         }
 
-        RowDisplay ReadRowDisplay(void* component, const Config::Settings& settings)
+        RowDisplay ReadRowDisplay(Row& row, void* component, const Config::Settings& settings)
         {
             RowDisplay display;
             display.alwaysShowBurstIcon = settings.alwaysShowBurstIcon;
-            if (settings.elementalSkill && ReadCooldown(ResolveSkill(component, 1), display.e) &&
+            if (settings.elementalSkill && ReadCooldown(ResolveSkill(component, 1), row.eSample, display.e) &&
                 Format(display.e, display.eText))
             {
                 display.showCharges = settings.chargeIndicators && ReadCharges(display.e) && display.e.maximum > 1;
             }
             void* qState = settings.elementalBurst || settings.burstEnergy ? ResolveSkill(component, 4) : nullptr;
-            if (settings.elementalBurst && ReadCooldown(qState, display.q))
+            if (settings.elementalBurst && ReadCooldown(qState, row.qSample, display.q))
                 Format(display.q, display.qText);
             if (settings.burstEnergy)
-                display.energy = GuardReadBurstEnergy(component, qState);
+                display.energy = GuardReadBurstEnergy(row.sample, component, qState);
             return display;
         }
 
@@ -1384,14 +1436,13 @@ namespace SkillCooldown
             // Never clear on transient identity changes: switching characters
             // reuses the row and its overlays. While party data is briefly
             // unavailable, keep the last view instead of blanking it.
-            if (!guid || !PartyAvatar(avatar, guid))
+            if (!guid || !PartyAvatar(object, avatar, guid))
                 return;
-            if (guid != row.guid)
-            {
-                RememberParty(object, guid);
-                row.guid = guid;
-            }
-            RenderRow(object, row, ReadRowDisplay(component, settings));
+            AdoptRow(object, row, guid);
+            RenderRow(object, row, ReadRowDisplay(row, component, settings));
+            row.pendingSpriteButton = (row.e.failedTemplate || row.q.failedTemplate ||
+                (row.energy.sourceMask && !row.energy.mask) || row.eTrack.failedTemplate ||
+                row.qTrack.failedTemplate || row.icon.failedSprite) ? Read<void*>(object, 0x50) : nullptr;
         }
 
         void GuardRemove(TextView* view)
@@ -1438,20 +1489,23 @@ namespace SkillCooldown
         Row& RefreshRow(void* object, uint64_t guid)
         {
             Row& row = g_Rows[object];
-            if (row.guid != guid)
-            {
-                // Switching characters reuses the row and its overlays; only
-                // adopt the new identity, never clear the view.
-                RememberParty(object, guid);
-                row.guid = guid;
-            }
+            AdoptRow(object, row, guid);
             return row;
+        }
+
+        void __fastcall HookSkillSpriteLoaded(void* button, void* sprite, void* method)
+        {
+            g_SkillSpriteLoaded(button, sprite, method);
+            if (!sprite || !button) return;
+            // Unity has just applied the sprite. Defer any clone creation to the next row update.
+            for (auto& entry : g_Rows)
+                if (entry.second.pendingSpriteButton == button) RetryMissingTemplates(entry.second);
         }
 
         void __fastcall HookSetup(void* object, uint64_t guid, void* method)
         {
             g_Setup(object, guid, method);
-            RefreshRow(object, guid);
+            RetryMissingTemplates(RefreshRow(object, guid));
         }
 
         void __fastcall HookBind(void* controller, void* object, int slot, uint64_t guid,
@@ -1462,7 +1516,7 @@ namespace SkillCooldown
                 std::lock_guard<std::mutex> lock(g_PartyMutex);
                 g_Controller.store(controller);
             }
-            RefreshRow(object, guid);
+            RetryMissingTemplates(RefreshRow(object, guid));
         }
 
         void DiscoverRow(void* object)
@@ -1547,6 +1601,8 @@ namespace SkillCooldown
             // clearing during OnDisable propagation corrupted Unity's
             // activation iteration and made the display flicker in combat.
             g_Disable(object, method);
+            const auto it = g_Rows.find(object);
+            if (it != g_Rows.end()) RetryMissingTemplates(it->second);
         }
 
         void __fastcall HookDestroy(void* object, void* method)
@@ -1649,6 +1705,7 @@ namespace SkillCooldown
         LOAD(SetAsLastSibling, g_SetAsLastSibling);
         LOAD(GetImageDrawingDimensions, g_GetDrawingDimensions);
         LOAD(SetMaskReverse, g_SetMaskReverse);
+        LOAD(LocalToWorldMatrix, g_LocalToWorld); LOAD(WorldToLocalMatrix, g_WorldToLocal);
 #undef LOAD
         struct Hook { const Patterns::Method* entry; void* replacement; void** original; void* address; };
         Hook hooks[] = {
@@ -1658,7 +1715,8 @@ namespace SkillCooldown
             {&g_Native->UpdateRow, reinterpret_cast<void*>(HookUpdate), reinterpret_cast<void**>(&g_Update)},
             {&g_Native->DisableRow, reinterpret_cast<void*>(HookDisable), reinterpret_cast<void**>(&g_Disable)},
             {&g_Native->DestroyRow, reinterpret_cast<void*>(HookDestroy), reinterpret_cast<void**>(&g_Destroy)},
-            {&g_Native->SetupCharges, reinterpret_cast<void*>(HookSetupCharges), reinterpret_cast<void**>(&g_SetupCharges)}
+            {&g_Native->SetupCharges, reinterpret_cast<void*>(HookSetupCharges), reinterpret_cast<void**>(&g_SetupCharges)},
+            {&g_Native->SkillSpriteLoaded, reinterpret_cast<void*>(HookSkillSpriteLoaded), reinterpret_cast<void**>(&g_SkillSpriteLoaded)}
         };
         for (auto& hook : hooks)
         {
@@ -1696,7 +1754,7 @@ namespace SkillCooldown
             return false;
         }
         char message[160]{};
-        sprintf_s(message, "Seven DisplayCD HUD hooks enabled (%s). Native state is read without changing cooldowns.",
+        sprintf_s(message, "Eight DisplayCD HUD hooks enabled (%s). Native state is read without changing cooldowns.",
             g_Native->name);
         Support::Log(message);
         return true;

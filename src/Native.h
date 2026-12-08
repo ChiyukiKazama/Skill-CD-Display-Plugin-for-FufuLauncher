@@ -17,6 +17,9 @@ namespace Patterns
         size_t OtherSpecialEnergyType;
         size_t FightProperties;
         size_t CurrentSpecialEnergy;
+        size_t CurrentEnergy;
+        size_t EnergyCapacity;
+        uintptr_t BurstEnergyRedirectFlag;
     };
     struct SkillCooldownProfile
     {
@@ -76,6 +79,9 @@ namespace Patterns
         Method GetIconSprite;
         Method SetIconSprite;
         Method SetMaskReverse;
+        Method LocalToWorldMatrix;
+        Method WorldToLocalMatrix;
+        Method SkillSpriteLoaded;
     };
 
     // Match the executable name and PE fingerprint, then verify all native
@@ -84,7 +90,7 @@ namespace Patterns
     // references were resolved from that binary, not copied from 7.1 wrappers.
     inline constexpr SkillCooldownProfile SkillCooldownCN72{
         "CN 7.2", L"YuanShen.exe", 0x6AD886FB, 0x1B65F000, 0x5B26080, 0x5887350,
-        {0x420, 0x240, 0x560, 0x5898D98, 0xD0, 0x10, 0x90, 0x50, 0x180, 0x248},
+        {0x420, 0x240, 0x560, 0x5898D98, 0xD0, 0x10, 0x90, 0x50, 0x180, 0x248, 0x770, 0x6A0, 0x582383F},
         {0x19C21C90, "56 48 83 EC 20 48 85 C9 74 17 48 89 CE E8 3E 4B 09 E8 48 89 F1 89 C2 48 83 C4 20 5E E9 3F DF 90"}, // StringNew
         {0x1197E680, "41 57 41 56 56 57 55 53 48 83 EC 28 41 89 D7 48 89 CF 80 3D 8B 07 ED F3 00 0F 85 19 02 00 00 48"}, // SetupCharges
         {0x1463E80, "40 53 48 83 EC 20 48 8B D9 48 85 C9 0F 84 85 00 00 00 E8 C9 7F FF FF 48 85 C0 74 7B 48 8B 40 40"}, // GameObjectTransform
@@ -134,12 +140,15 @@ namespace Patterns
         {0x1A32A4A0, "48 8B 81 E8 00 00 00 48 85 C0 74 1B 48 8D 91 E8 00 00 00 48 81 C1 E0 00 00 00 48 83 78 10 00 48"}, // GetIconSprite
         {0x1A32A520, "56 57 48 83 EC 28 48 89 CE 48 8B 89 E8 00 00 00 48 89 D0 48 09 C8 0F 84 9D 01 00 00 48 89 D7 48"}, // SetIconSprite
         {0x1A335C60, "56 48 83 EC 20 48 89 CE 48 83 C1 69 45 31 C0 45 31 C9 E8 C9 5D 5B FA 84 C0 74 07 C6 86 30 01 00"}, // SetMaskReverse
+        {0x1A22ACF0, "E9 FB D8 21 E7 66 66 2E 0F 1F 84 00 00 00 00 00 E9 4B D9 21 E7 66 66 2E 0F 1F 84 00 00 00 00 00"}, // LocalToWorldMatrix
+        {0x1A22ACE0, "E9 AB D8 21 E7 66 66 2E 0F 1F 84 00 00 00 00 00 E9 FB D8 21 E7 66 66 2E 0F 1F 84 00 00 00 00 00"}, // WorldToLocalMatrix
+        {0xCED79F0, "56 57 48 83 EC 28 48 89 D6 48 89 CF 80 3D B7 7A 95 F8 00 75 7C 48 85 FF 74 6F 48 83 7F 10 00 74"}, // SkillSpriteLoaded
     };
 
     // International 7.2.0: verified against the local os72.exe sample.
     inline constexpr SkillCooldownProfile SkillCooldownOS72{
         "OS 7.2", L"GenshinImpact.exe", 0x6AD8992C, 0x1B690000, 0x5B26A40, 0x58872F8,
-        {0x348, 0x280, 0x558, 0x5898D30, 0xD0, 0x20, 0x9C, 0x90, 0x178, 0x7C0},
+        {0x348, 0x280, 0x558, 0x5898D30, 0xD0, 0x20, 0x9C, 0x90, 0x178, 0x7C0, 0x680, 0x518, 0x581181E},
         {0x19C54AD0, "56 48 83 EC 20 48 85 C9 74 17 48 89 CE E8 FE 2C 06 E8 48 89 F1 89 C2 48 83 C4 20 5E E9 7F BF 8D"}, // StringNew
         {0x11988CB0, "41 57 41 56 56 57 55 53 48 83 EC 28 41 89 D7 48 89 CF 80 3D 71 ED E8 F3 00 0F 85 1A 02 00 00 48"}, // SetupCharges
         {0x1464E80, "40 53 48 83 EC 20 48 8B D9 48 85 C9 0F 84 85 00 00 00 E8 C9 7F FF FF 48 85 C0 74 7B 48 8B 40 40"}, // GameObjectTransform
@@ -189,6 +198,9 @@ namespace Patterns
         {0x1A35C5D0, "48 8B 81 E8 00 00 00 48 85 C0 74 1B 48 8D 91 E8 00 00 00 48 81 C1 E0 00 00 00 48 83 78 10 00 48"}, // GetIconSprite
         {0x1A35C650, "56 57 48 83 EC 28 48 89 CE 48 8B 89 E8 00 00 00 48 89 D0 48 09 C8 0F 84 9D 01 00 00 48 89 D7 48"}, // SetIconSprite
         {0x1A367DA0, "56 48 83 EC 20 48 89 CE 48 83 C1 69 45 31 C0 45 31 C9 E8 09 36 59 FA 84 C0 74 07 C6 86 30 01 00"}, // SetMaskReverse
+        {0x1A25CF90, "E9 5B C6 1E E7 66 66 2E 0F 1F 84 00 00 00 00 00 E9 AB C6 1E E7 66 66 2E 0F 1F 84 00 00 00 00 00"}, // LocalToWorldMatrix
+        {0x1A25CF80, "E9 0B C6 1E E7 66 66 2E 0F 1F 84 00 00 00 00 00 E9 5B C6 1E E7 66 66 2E 0F 1F 84 00 00 00 00 00"}, // WorldToLocalMatrix
+        {0xCED9920, "56 57 48 83 EC 28 48 89 D6 48 89 CF 80 3D 8B D1 93 F8 00 75 7C 48 85 FF 74 6F 48 83 7F 10 00 74"}, // SkillSpriteLoaded
     };
 
     inline constexpr const SkillCooldownProfile* SkillCooldownProfiles[]{
