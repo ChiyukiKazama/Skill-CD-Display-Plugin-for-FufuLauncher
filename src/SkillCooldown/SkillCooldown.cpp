@@ -171,20 +171,43 @@ namespace SkillCooldown
             float fraction = -1;
             bool visible = false;
         };
+        struct LabelGeometry
+        {
+            Vec2 size{};
+            Vec3 position{};
+            bool valid = false;
+        };
+        struct RowGeometry
+        {
+            void* parent = nullptr;
+            LabelGeometry e, q;
+        };
         struct CooldownSample
         {
             void* state = nullptr;
             float remaining = 0;
             std::array<uint64_t, 2> words{};
+            int tenths = -1;
+            char text[16]{};
+        };
+        struct ChargeSample
+        {
+            void* state = nullptr;
+            int available = 0, maximum = 0;
+            std::array<uint64_t, 2> words{};
         };
         struct Row
         {
             uint64_t guid = 0;
+            void* cachedGameObject = nullptr;
+            RowGeometry geometryCache;
+            unsigned geometryRefreshCountdown = 0;
             TextView e, q;
             ChargeView charges;
             CooldownTrack eTrack, qTrack;
             BurstEnergyView energy;
             CooldownSample eSample, qSample;
+            ChargeSample eChargeSample;
             struct EnergySample
             {
                 const void* properties = nullptr;
@@ -261,6 +284,7 @@ namespace SkillCooldown
             row.eTrack.failedTemplate = row.qTrack.failedTemplate = nullptr;
             row.icon.failedSprite = nullptr;
             row.pendingSpriteButton = nullptr;
+            row.geometryRefreshCountdown = 0;
         }
 
         void AdoptRow(void* object, Row& row, uint64_t guid)
@@ -323,7 +347,11 @@ namespace SkillCooldown
             Encoded value{};
             remaining(&value, result.state, nullptr);
             if (sample.state != state || sample.words != value.words)
-                sample = {state, g_DecodeFloat(&value, nullptr), value.words};
+            {
+                sample.state = state;
+                sample.remaining = g_DecodeFloat(&value, nullptr);
+                sample.words = value.words;
+            }
             result.remaining = sample.remaining;
             if (std::isfinite(result.remaining) && result.remaining > 0)
             {
@@ -337,29 +365,50 @@ namespace SkillCooldown
             return std::isfinite(result.remaining);
         }
 
-        bool ReadCharges(Skill& result)
+        bool ReadCharges(ChargeSample& sample, Skill& result)
         {
             auto available = Virtual<GetEncoded>(result.state, 7);
-            auto maximum = Virtual<GetCount>(result.state, 16);
-            if (!available || !maximum) return false;
+            if (!available) return false;
             Encoded value{};
             available(&value, result.state, nullptr);
-            result.available = g_DecodeInt(&value, nullptr);
-            result.maximum = maximum(result.state, nullptr);
+            if (sample.state != result.state || sample.words != value.words)
+            {
+                auto maximum = Virtual<GetCount>(result.state, 16);
+                if (!maximum) return false;
+                sample.state = result.state;
+                sample.words = value.words;
+                sample.available = g_DecodeInt(&value, nullptr);
+                sample.maximum = maximum(result.state, nullptr);
+            }
+            result.available = sample.available;
+            result.maximum = sample.maximum;
             return result.maximum > 0 &&
                 result.available >= 0 && result.available <= result.maximum;
         }
 
-        bool Format(const Skill& skill, char (&text)[64])
+        bool Format(const Skill& skill, CooldownSample& sample, char (&text)[64])
         {
             text[0] = 0;
             if (!std::isfinite(skill.remaining) || skill.remaining <= 0.0f) return false;
             // Round upward to a tenth; a live cooldown never displays 0.0.
-            const double rounded = std::ceil(static_cast<double>(skill.remaining) * 10.0 - 1e-5) / 10.0;
-            const double seconds = rounded > 0 ? rounded : 0.1;
-            const int written = _snprintf_s(text, sizeof(text), _TRUNCATE, "%.1f", seconds);
-            if (written < 0) { text[0] = 0; return false; }
+            const double scaled = std::ceil(static_cast<double>(skill.remaining) * 10.0 - 1e-5);
+            const int tenths = scaled >= 1.0 ? static_cast<int>(scaled) : 1;
+            if (sample.tenths != tenths)
+            {
+                const int written = _snprintf_s(sample.text, sizeof(sample.text), _TRUNCATE, "%d.%d", tenths / 10, tenths % 10);
+                if (written < 0) { sample.tenths = -1; return false; }
+                sample.tenths = tenths;
+            }
+            strcpy_s(text, sample.text);
             return true;
+        }
+
+        bool MaskFillChanged(float current, float target)
+        {
+            if (current < 0.0f) return true;
+            if (current == target) return false;
+            if (target <= 0.0f || target >= 1.0f) return true;
+            return std::fabs(current - target) >= 0.004f;
         }
 
         void RemoveOverlay(void* component)
@@ -662,7 +711,7 @@ namespace SkillCooldown
             }
             // Preserve the native ring's RectTransform. Its diameter intentionally
             // extends beyond the text height so it encloses multi-digit timers.
-            if (Alive(view.ringMask) && view.fraction != skill.fraction)
+            if (Alive(view.ringMask) && MaskFillChanged(view.fraction, skill.fraction))
             {
                 g_SetMaskFill(view.ringMask, skill.fraction, nullptr);
                 view.fraction = skill.fraction;
@@ -849,7 +898,7 @@ namespace SkillCooldown
             const Vec2 size = timer.placement.size;
             // The diamonds inherit the timer transform. Moving the row or
             // the timer leaves their positions relative to the label intact.
-            if (view.layoutSize.x != size.x || view.layoutSize.y != size.y)
+            if (std::fabs(view.layoutSize.x - size.x) > 0.05f || std::fabs(view.layoutSize.y - size.y) > 0.05f)
             {
                 view.layoutSize = {};
                 if (!LayoutCharges(view, parent)) return false;
@@ -918,19 +967,6 @@ namespace SkillCooldown
             return true;
         }
 
-        struct LabelGeometry
-        {
-            Vec2 size{};
-            Vec3 position{};
-            bool valid = false;
-        };
-        struct RowGeometry
-        {
-            void* parent = nullptr;
-            LabelGeometry e, q;
-            bool nativeBurstGlyphHasArea = false;
-        };
-
         bool MeasureLabelBounds(void* component, void* parent, Rect& bounds, float& depth, bool naturalSize)
         {
             __try
@@ -981,8 +1017,6 @@ namespace SkillCooldown
             auto* q = needQ ? &geometry.q : nullptr;
             const auto needsGeometry = [&] { return (e && !e->valid) || (q && !q->valid); };
             MeasureOverlay(object, parent, e, q);
-            // Peer and natural-size fallbacks place our ring even if the native icon is collapsed.
-            geometry.nativeBurstGlyphHasArea = geometry.q.valid;
             if (needsGeometry())
             {
                 void* controller = g_Controller.load();
@@ -1019,11 +1053,29 @@ namespace SkillCooldown
             return geometry;
         }
 
-        RowGeometry GuardRowGeometry(void* object, bool needE, bool needQ)
+        RowGeometry GuardRowGeometry(void* object, Row& row, bool needE, bool needQ)
         {
+            if (!needE && !needQ) return {};
+            const bool haveE = !needE || row.geometryCache.e.valid;
+            const bool haveQ = !needQ || row.geometryCache.q.valid;
+            if (row.geometryRefreshCountdown > 0 && haveE && haveQ && Alive(row.geometryCache.parent))
+            {
+                --row.geometryRefreshCountdown;
+                return row.geometryCache;
+            }
             // The row or a fallback peer can disappear during a HUD rebuild.
-            __try { return MeasureRowGeometry(object, needE, needQ); }
-            __except (EXCEPTION_EXECUTE_HANDLER) { return {}; }
+            __try
+            {
+                const auto measured = MeasureRowGeometry(object,
+                    needE || row.geometryCache.e.valid, needQ || row.geometryCache.q.valid);
+                if (Alive(measured.parent) && (measured.e.valid || measured.q.valid))
+                {
+                    row.geometryCache = measured;
+                    row.geometryRefreshCountdown = 120;
+                }
+                return measured;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) { row.geometryRefreshCountdown = 0; return {}; }
         }
 
         bool PlaceLabel(OverlayPlacement& placement, const Vec2& size, const Vec3& position)
@@ -1031,9 +1083,10 @@ namespace SkillCooldown
             if (!Alive(placement.transform)) return false;
             const bool firstPlacement = placement.revision == 0;
             const auto& previous = placement.anchoredPosition;
-            const bool sizeChanged = firstPlacement || placement.size.x != size.x || placement.size.y != size.y;
+            const auto moved = [](float a, float b) { return std::fabs(a - b) > 0.05f; };
+            const bool sizeChanged = firstPlacement || moved(placement.size.x, size.x) || moved(placement.size.y, size.y);
             const bool positionChanged = firstPlacement ||
-                previous.x != position.x || previous.y != position.y || previous.z != position.z;
+                moved(previous.x, position.x) || moved(previous.y, position.y) || moved(previous.z, position.z);
             if (sizeChanged) g_SetSize(placement.transform, size, nullptr);
             if (positionChanged) g_SetAnchoredPosition3D(placement.transform, &position, nullptr);
             if (sizeChanged || positionChanged)
@@ -1118,7 +1171,7 @@ namespace SkillCooldown
             __try
             {
                 const bool visible = fraction >= 0;
-                if (visible && track.fraction != fraction)
+                if (visible && MaskFillChanged(track.fraction, fraction))
                 {
                     g_SetMaskFill(track.mask, fraction, nullptr);
                     track.fraction = fraction;
@@ -1309,7 +1362,7 @@ namespace SkillCooldown
             {
                 if (!PlaceBurstEnergy(view, parent, track)) return false;
             }
-            if (view.fraction != fraction)
+            if (MaskFillChanged(view.fraction, fraction))
             {
                 g_SetMaskFill(view.mask, fraction, nullptr);
                 view.fraction = fraction;
@@ -1317,7 +1370,7 @@ namespace SkillCooldown
             return true;
         }
 
-        bool NativeBurstReadyVisible(void* object)
+        bool NativeBurstReadyVisible(void* object, void* parent)
         {
             if (!g_IsEnergySkillButtonActive(object, nullptr)) return false;
             void* glyph = Read<void*>(object, 0x1B0); // Native QTE button's skill icon.
@@ -1325,7 +1378,10 @@ namespace SkillCooldown
             void* glyphObject = g_GameObject(glyph, nullptr);
             if (!Alive(glyphObject) || !g_GetActiveInHierarchy(glyphObject, nullptr)) return false;
             void* group = Read<void*>(object, 0x1C0); // CanvasGroup of _qteButton.
-            return !Alive(group) || !g_GetEnabled(group, nullptr) || g_GetCanvasGroupAlpha(group, nullptr) > 0.0f;
+            if (Alive(group) && g_GetEnabled(group, nullptr) && g_GetCanvasGroupAlpha(group, nullptr) <= 0.0f) return false;
+            Rect bounds{};
+            float depth = 0;
+            return MeasureLabelBounds(glyph, parent, bounds, depth, false);
         }
 
         bool PrepareBurstIcon(Row& row, void* object, void* parent, bool cooling)
@@ -1387,7 +1443,7 @@ namespace SkillCooldown
             {
                 if (g_EnergyFault && row.energy.mask) RemoveBurstEnergy(row.energy);
                 const bool nativeIcon = (energy >= 0 || alwaysShowIcon) &&
-                    geometry.nativeBurstGlyphHasArea && NativeBurstReadyVisible(object);
+                    NativeBurstReadyVisible(object, geometry.parent);
                 const bool showEnergy = energy >= 0 && !nativeIcon;
                 const bool showIcon = alwaysShowIcon && !nativeIcon;
                 void* previousTrack = row.qTrack.label;
@@ -1444,13 +1500,13 @@ namespace SkillCooldown
             RowDisplay display;
             display.alwaysShowBurstIcon = settings.alwaysShowBurstIcon;
             if (settings.elementalSkill && ReadCooldown(ResolveSkill(component, 1), row.eSample, display.e) &&
-                Format(display.e, display.eText))
+                Format(display.e, row.eSample, display.eText))
             {
-                display.showCharges = settings.chargeIndicators && ReadCharges(display.e) && display.e.maximum > 1;
+                display.showCharges = settings.chargeIndicators && ReadCharges(row.eChargeSample, display.e) && display.e.maximum > 1;
             }
             void* qState = settings.elementalBurst || settings.burstEnergy ? ResolveSkill(component, 4) : nullptr;
             if (settings.elementalBurst && ReadCooldown(qState, row.qSample, display.q))
-                Format(display.q, display.qText);
+                Format(display.q, row.qSample, display.qText);
             if (settings.burstEnergy)
                 display.energy = GuardReadBurstEnergy(row.sample, component, qState);
             return display;
@@ -1460,7 +1516,7 @@ namespace SkillCooldown
         {
             // Split cold E/Q ring setup across row updates. Live overlays bypass this gate.
             bool ringSetupAvailable = true;
-            const auto geometry = GuardRowGeometry(object, display.eText[0] != 0,
+            const auto geometry = GuardRowGeometry(object, row, display.eText[0] != 0,
                 display.qText[0] || display.energy >= 0 || display.alwaysShowBurstIcon);
             void* parent = geometry.parent;
             // Both labels are children of the row, so a natively hidden Q
@@ -1603,7 +1659,8 @@ namespace SkillCooldown
                     if (it != g_Rows.end()) row = &it->second;
                 }
                 if (!row) continue;
-                void* gameObject = g_GameObject(object, nullptr);
+                if (!Alive(row->cachedGameObject)) row->cachedGameObject = g_GameObject(object, nullptr);
+                void* gameObject = row->cachedGameObject;
                 const bool hidden = !guid || !Alive(gameObject) ||
                     !g_GetActiveInHierarchy(gameObject, nullptr);
                 // A hidden row keeps its overlays: they hide with the parent
