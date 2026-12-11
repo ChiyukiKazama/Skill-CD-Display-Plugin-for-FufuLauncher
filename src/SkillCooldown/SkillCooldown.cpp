@@ -38,6 +38,7 @@ namespace SkillCooldown
         struct alignas(16) Vec4 { float x, y, z, w; };
         struct Rect { float x, y, width, height; };
         struct alignas(16) Color { float r, g, b, a; };
+        struct Rgba { float r, g, b, a; };
         struct alignas(16) Encoded { std::array<uint64_t, 2> words; };
         static_assert(sizeof(Vec2) == 8 && sizeof(Vec3) == 12 && sizeof(Encoded) == 16);
 
@@ -61,7 +62,7 @@ namespace SkillCooldown
         using TransformPoint = Vec3*(__fastcall*)(Vec3*, void*, const Vec3*, void*);
         using SetVec3 = void(__fastcall*)(void*, const Vec3*, void*);
         using SetVec2 = void(__fastcall*)(void*, Vec2, void*);
-        using SetText = void(__fastcall*)(void*, void*, void*);
+        using SetObject = void(__fastcall*)(void*, void*, void*);
         using SetAlignment = void(__fastcall*)(void*, int, void*);
         using SetupCharges = void(__fastcall*)(void*, int, void*);
         using FindTransform = void*(__fastcall*)(void*, void*, void*);
@@ -91,7 +92,7 @@ namespace SkillCooldown
         TransformPoint g_TransformPoint = nullptr, g_InversePoint = nullptr;
         SetVec3 g_SetPosition = nullptr, g_SetAnchoredPosition3D = nullptr, g_SetScale = nullptr;
         SetVec2 g_SetSize = nullptr, g_AnchorMin = nullptr, g_AnchorMax = nullptr, g_Pivot = nullptr;
-        SetText g_SetText = nullptr;
+        SetObject g_SetText = nullptr;
         SetAlignment g_Alignment = nullptr;
         SetupCharges g_SetupCharges = nullptr;
         FindTransform g_FindTransform = nullptr;
@@ -103,16 +104,17 @@ namespace SkillCooldown
         void* g_RectTransformClass = nullptr;
         Concat g_Concat = nullptr;
         SetColor g_SetColor = nullptr;
+        SetObject g_SetMaterial = nullptr;
         SetFloat g_SetMaskFill = nullptr;
         GetObject g_GetIconSprite = nullptr;
-        void (__fastcall* g_SetIconSprite)(void*, void*, void*) = nullptr;
+        SetObject g_SetIconSprite = nullptr;
         GetFloat g_GetBurstEnergy = nullptr;
         GetBool g_IsEnergySkillButtonActive = nullptr;
         GetFloat g_GetCanvasGroupAlpha = nullptr;
         Unary g_SetAsLastSibling = nullptr;
         using GetMatrix = void(__fastcall*)(void*, Matrix*, void*);
         GetMatrix g_LocalToWorld = nullptr, g_WorldToLocal = nullptr;
-        void (__fastcall* g_SkillSpriteLoaded)(void*, void*, void*) = nullptr;
+        SetObject g_SkillSpriteLoaded = nullptr;
         std::array<void*, 33> g_ChargeSources{};
         uintptr_t g_Base = 0, g_End = 0;
         std::atomic<bool> g_UIFault{false};
@@ -131,7 +133,6 @@ namespace SkillCooldown
             void* text = nullptr;
             char last[64] = {};
             OverlayPlacement placement;
-            void* ring = nullptr;
             void* ringMask = nullptr;
             float fraction = -1;
             bool visible = false;
@@ -157,18 +158,36 @@ namespace SkillCooldown
             void* mask = nullptr;
             OverlayPlacement placement;
             float fraction = -1;
+            uint64_t tintGuid = 0;
+            int tintMode = 0; // 0 = default gray, 1 = ready & cooling, 2 = ready & off cooldown
             bool visible = false;
         };
         struct BurstEnergyView
         {
             uint64_t avatarGuid = 0;
             void* sourceMask = nullptr;
+            void* failedSpecialMask = nullptr;
+            void* backdrop = nullptr;
             void* mask = nullptr;
+            Rgba elementColor{1, 1, 1, 1};
+            bool hasElementColor = false;
+            bool usingSpecialMask = false;
             Rect artwork{};
             float artworkDepth = 0;
             void* trackRing = nullptr;
             unsigned trackRevision = 0;
             float fraction = -1;
+            bool backdropVisible = false;
+            bool visible = false;
+        };
+        struct BurstIconView
+        {
+            void* failedSprite = nullptr;
+            void* image = nullptr;
+            void* sprite = nullptr;
+            void* ring = nullptr;
+            unsigned revision = 0;
+            Rgba color{-1, -1, -1, -1};
             bool visible = false;
         };
         struct LabelGeometry
@@ -216,15 +235,7 @@ namespace SkillCooldown
                 Encoded current{}, capacity{};
             } sample;
             void* pendingSpriteButton = nullptr;
-            struct BurstIcon {
-                void* failedSprite = nullptr;
-                void* image = nullptr;
-                void* sprite = nullptr;
-                void* ring = nullptr;
-                unsigned revision = 0;
-                float alpha = 0;
-                bool visible = false;
-            } icon;
+            BurstIconView icon;
         };
         struct Skill
         {
@@ -238,6 +249,7 @@ namespace SkillCooldown
             Skill e, q;
             char eText[64]{}, qText[64]{};
             float energy = -1.0f;
+            bool energyReady = false;
             bool showCharges = false;
             bool alwaysShowBurstIcon = false;
         };
@@ -280,6 +292,7 @@ namespace SkillCooldown
         void RetryMissingTemplates(Row& row)
         {
             if (!row.energy.mask) row.energy.sourceMask = nullptr;
+            row.energy.failedSpecialMask = nullptr;
             row.e.failedTemplate = row.q.failedTemplate = nullptr;
             row.eTrack.failedTemplate = row.qTrack.failedTemplate = nullptr;
             row.icon.failedSprite = nullptr;
@@ -501,8 +514,15 @@ namespace SkillCooldown
 
         void RemoveBurstEnergy(BurstEnergyView& view)
         {
+            GuardRemoveOverlay(view.backdrop);
             GuardRemoveOverlay(view.mask);
             view = {};
+        }
+
+        void RemoveBurstIcon(BurstIconView& icon)
+        {
+            GuardRemoveOverlay(icon.image);
+            icon = {};
         }
 
         void HideCharges(ChargeView& view)
@@ -512,15 +532,7 @@ namespace SkillCooldown
 
         void RemoveCharges(ChargeView& view)
         {
-            if (Alive(view.transform))
-            {
-                void* object = g_GameObject(view.transform, nullptr);
-                if (Alive(object))
-                {
-                    g_SetActive(object, false, nullptr);
-                    g_DestroyObject(object, nullptr);
-                }
-            }
+            RemoveOverlay(view.transform);
             view = {};
         }
 
@@ -530,8 +542,7 @@ namespace SkillCooldown
             RemoveCooldownTrack(row.eTrack);
             RemoveCooldownTrack(row.qTrack);
             RemoveBurstEnergy(row.energy);
-            GuardRemoveOverlay(row.icon.image);
-            row.icon = {};
+            RemoveBurstIcon(row.icon);
             RemoveText(row.e);
             RemoveText(row.q);
         }
@@ -689,11 +700,11 @@ namespace SkillCooldown
             if (!view.ringAttempted)
             {
                 view.ringAttempted = true;
-                view.ring = FindCooldownRing(g_Transform(view.text, nullptr));
-                if (!Alive(view.ring)) return;
-                void* ringObject = g_GameObject(view.ring, nullptr);
+                void* ring = FindCooldownRing(g_Transform(view.text, nullptr));
+                if (!Alive(ring)) return;
+                void* ringObject = g_GameObject(ring, nullptr);
                 g_SetActive(ringObject, true, nullptr);
-                void* image = RingImage(view.ring);
+                void* image = RingImage(ring);
                 if (Alive(image))
                 {
                     g_SetEnabled(image, true, nullptr);
@@ -706,7 +717,7 @@ namespace SkillCooldown
                     color.a = std::isfinite(color.a) && color.a > 0 ? color.a + (1 - color.a) * lift : 1;
                     g_SetColor(image, &color, nullptr);
                 }
-                view.ringMask = FindCooldownMask(view.ring, view.text, row);
+                view.ringMask = FindCooldownMask(ring, view.text, row);
                 if (Alive(view.ringMask)) g_SetEnabled(view.ringMask, true, nullptr);
             }
             // Preserve the native ring's RectTransform. Its diameter intentionally
@@ -724,7 +735,7 @@ namespace SkillCooldown
             __except (EXCEPTION_EXECUTE_HANDLER)
             {
                 // The decorative ring must not stop valid cooldown digits.
-                view->ring = view->ringMask = nullptr;
+                view->ringMask = nullptr;
                 view->ringAttempted = true;
             }
         }
@@ -816,14 +827,13 @@ namespace SkillCooldown
             // builder, including numeric order rather than sibling order.
             void* prefix = Read<void*>(reinterpret_cast<void*>(g_Base), g_Native->ChargeNamePrefix);
             void* imageType = Read<void*>(reinterpret_cast<void*>(g_Base), g_Native->ChargeImageType);
-            auto stringNew = g_StringNew;
-            if (!prefix || !imageType || !stringNew)
+            if (!prefix || !imageType || !g_StringNew)
             { RemoveCharges(view); return false; }
             for (int i = 0; i < maximum; ++i)
             {
                 char number[16]{};
                 _snprintf_s(number, sizeof(number), _TRUNCATE, "%d", i + 1);
-                void* suffix = reinterpret_cast<void*>(stringNew(number));
+                void* suffix = g_StringNew(number);
                 if (!suffix) { RemoveCharges(view); return false; }
                 void* name = g_Concat(prefix, suffix, nullptr);
                 void* child = name ? g_FindTransform(view.transform, name, nullptr) : nullptr;
@@ -1109,7 +1119,13 @@ namespace SkillCooldown
             return Alive(image) && Alive(mask);
         }
 
-        bool PrepareCooldownTrack(CooldownTrack& track, const TextView&, void* object, void* parent,
+        // Burst overlay tuning; fill, off-CD icon, and ready ring inherit native burst-ready icon parameters.
+        constexpr float kBurstBackdropAlpha = 0.10f;        // Dark circular backdrop alpha behind the burst fill (0.0 disables).
+        constexpr float kBurstFullRingCoolingAlpha = 0.50f; // Outer Q ring alpha when energy is ready but Q is cooling.
+        constexpr float kBurstIconCoolingAlpha = 0.25f;     // Burst icon alpha multiplier while Q is on cooldown.
+        constexpr Color kTrackDefaultColor{0.04f, 0.04f, 0.04f, 0.79f};
+
+        bool PrepareCooldownTrack(CooldownTrack& track, void* object, void* parent,
                                   const LabelGeometry& geometry, bool& ringSetupAvailable)
         {
             if (!geometry.valid) return false;
@@ -1140,7 +1156,6 @@ namespace SkillCooldown
                 track.failedTemplate = source;
                 return false;
             }
-            const Color gray{0.04f, 0.04f, 0.04f, 0.79f};
             g_SetEnabled(track.label, false, nullptr);
             CenterOverlay(transform);
             track.placement.transform = transform;
@@ -1151,7 +1166,7 @@ namespace SkillCooldown
                 return false;
             }
             g_SetEnabled(track.image, true, nullptr);
-            g_SetColor(track.image, &gray, nullptr);
+            g_SetColor(track.image, &kTrackDefaultColor, nullptr);
             g_SetEnabled(track.mask, true, nullptr);
             g_SetMaskReverse(track.mask, !Read<bool>(track.mask, 0x69), nullptr); // SmoothMask.m_ReverseMask
             g_SetActive(g_GameObject(track.ring, nullptr), true, nullptr);
@@ -1159,10 +1174,10 @@ namespace SkillCooldown
             return true;
         }
 
-        bool GuardPrepareCooldownTrack(CooldownTrack& track, const TextView& timer, void* object, void* parent,
+        bool GuardPrepareCooldownTrack(CooldownTrack& track, void* object, void* parent,
                                        const LabelGeometry& geometry, bool& ringSetupAvailable)
         {
-            __try { return PrepareCooldownTrack(track, timer, object, parent, geometry, ringSetupAvailable); }
+            __try { return PrepareCooldownTrack(track, object, parent, geometry, ringSetupAvailable); }
             __except (EXCEPTION_EXECUTE_HANDLER) { RemoveCooldownTrack(track); return false; }
         }
 
@@ -1181,28 +1196,165 @@ namespace SkillCooldown
             __except (EXCEPTION_EXECUTE_HANDLER) { RemoveCooldownTrack(track); }
         }
 
-        void UpdateCooldownTrack(CooldownTrack& track, const TextView& timer, void* object, void* parent,
+        void UpdateCooldownTrack(CooldownTrack& track, void* object, void* parent,
                                  const LabelGeometry& geometry, float fraction, bool& ringSetupAvailable)
         {
-            const bool prepared = fraction >= 0 && GuardPrepareCooldownTrack(track, timer, object, parent, geometry, ringSetupAvailable);
+            const bool prepared = fraction >= 0 && GuardPrepareCooldownTrack(track, object, parent, geometry, ringSetupAvailable);
             ShowCooldownTrack(track, prepared ? fraction : -1.0f);
         }
 
-        bool PrepareBurstEnergy(Row& row, void* mask, void* parent)
+        Rgba ClampColor(const Color& color)
+        {
+            return {std::clamp(color.r, 0.0f, 1.0f), std::clamp(color.g, 0.0f, 1.0f),
+                    std::clamp(color.b, 0.0f, 1.0f), std::clamp(color.a, 0.0f, 1.0f)};
+        }
+
+        bool ReadGraphicColor(void* graphic, Color& out)
+        {
+            if (!Alive(graphic)) return false;
+            Color color{};
+            std::memcpy(&color, static_cast<const uint8_t*>(graphic) + 0x24, sizeof(color)); // Graphic.m_Color
+            if (!std::isfinite(color.r) || !std::isfinite(color.g) ||
+                !std::isfinite(color.b) || !std::isfinite(color.a)) return false;
+            out = color;
+            return true;
+        }
+
+        bool ReadChromaticColor(void* graphic, Color& out, float& chroma)
+        {
+            Color color{};
+            if (!ReadGraphicColor(graphic, color) || color.a <= 0.05f) return false;
+            const float hi = std::max({color.r, color.g, color.b});
+            const float lo = std::min({color.r, color.g, color.b});
+            const float diff = hi - lo;
+            if (hi <= 0.05f || diff <= 0.05f) return false;
+            out = color;
+            chroma = diff;
+            return true;
+        }
+
+        void ReadNativeElementColor(void* button, void* defaultMask, void* imageType, BurstEnergyView& view)
+        {
+            // MonoBaseSkillBtn::set_progressFillColor writes ElementReactionStyle.Style.color
+            // directly onto both MaxHalo images (0x170, 0x178) and the fill image inside _progressFill.
+            for (size_t offset : {size_t{0x170}, size_t{0x178}})
+            {
+                void* haloImage = Alive(button) ? Read<void*>(button, offset) : nullptr;
+                Color color{};
+                float chroma = 0;
+                if (ReadChromaticColor(haloImage, color, chroma))
+                {
+                    view.elementColor = ClampColor(color);
+                    view.hasElementColor = true;
+                    return;
+                }
+            }
+            if (!view.hasElementColor && Alive(defaultMask) && imageType)
+            {
+                void* defaultObject = g_GameObject(defaultMask, nullptr);
+                void* images = Alive(defaultObject) ? g_GetChildComponents(defaultObject, imageType, true, nullptr) : nullptr;
+                const auto count = images ? Read<uintptr_t>(images, 0x18) : 0;
+                float bestChroma = -1.0f;
+                for (uintptr_t i = 0; i < count; ++i)
+                {
+                    void* image = Read<void*>(images, 0x20 + i * sizeof(void*));
+                    Color color{};
+                    float chroma = 0;
+                    if (ReadChromaticColor(image, color, chroma) && chroma > bestChroma)
+                    {
+                        bestChroma = chroma;
+                        view.elementColor = ClampColor(color);
+                        view.hasElementColor = true;
+                    }
+                }
+            }
+        }
+
+        void* ResolveBackdropSprite(void* object, void* defaultMask, void* imageType)
+        {
+            // 1) If _progressFill's SmoothMask uses a Sprite mask (Type::Sprite == 4), its m_Sprite (+0x28) is the circle.
+            if (Alive(defaultMask))
+            {
+                const int maskType = Read<int>(defaultMask, 0x18); // SmoothMask.m_Type
+                if (maskType == 4)
+                {
+                    void* maskSprite = Read<void*>(defaultMask, 0x28); // SmoothMask.m_Sprite
+                    if (Alive(maskSprite)) return maskSprite;
+                }
+                // 2) If SmoothMask performs no shape clipping (Type::Unused == 0), the primary child Image's Sprite is circular.
+                if (maskType == 0 && imageType)
+                {
+                    void* defaultObject = g_GameObject(defaultMask, nullptr);
+                    void* images = Alive(defaultObject) ? g_GetChildComponents(defaultObject, imageType, true, nullptr) : nullptr;
+                    const auto count = images ? Read<uintptr_t>(images, 0x18) : 0;
+                    void* bestSprite = nullptr;
+                    float bestChroma = -1.0f;
+                    for (uintptr_t i = 0; i < count; ++i)
+                    {
+                        void* image = Read<void*>(images, 0x20 + i * sizeof(void*));
+                        if (!Alive(image) || !g_GetEnabled(image, nullptr)) continue;
+                        void* sprite = g_GetIconSprite(image, nullptr);
+                        if (!Alive(sprite)) continue;
+                        Color tint{};
+                        float chroma = 0;
+                        if (ReadChromaticColor(image, tint, chroma) && chroma > bestChroma)
+                        {
+                            bestChroma = chroma;
+                            bestSprite = sprite;
+                        }
+                        else if (!bestSprite)
+                        {
+                            bestSprite = sprite;
+                        }
+                    }
+                    if (Alive(bestSprite)) return bestSprite;
+                }
+            }
+            // 3) Fallback: MonoTeamBtn._talentCDBgImage (+0xD0 on CN & OS 7.2) is a guaranteed circular disc Image.
+            void* talentBg = Alive(object) ? Read<void*>(object, 0xD0) : nullptr;
+            void* talentSprite = Alive(talentBg) ? g_GetIconSprite(talentBg, nullptr) : nullptr;
+            return Alive(talentSprite) ? talentSprite : nullptr;
+        }
+
+        void PrepareBurstBackdrop(Row& row, void* object, void* defaultMask, void* imageType, void* parent)
+        {
+            if (kBurstBackdropAlpha <= 0.0f) return;
+            void* sprite = ResolveBackdropSprite(object, defaultMask, imageType);
+            if (!Alive(sprite)) return;
+            // Clone a plain leaf UI.Image (never _progressFill's additive SmoothMask material) and clear
+            // m_Material to nullptr so Unity renders standard alpha-blended UI/Default black darkening.
+            void* templateImage = Read<void*>(object, 0x1B0);
+            if (!Alive(templateImage)) return;
+            auto& view = row.energy;
+            view.backdrop = CloneOverlay(templateImage, parent, row.qTrack.label);
+            if (!view.backdrop) return;
+            CenterOverlay(g_Transform(view.backdrop, nullptr));
+            g_SetIconSprite(view.backdrop, sprite, nullptr);
+            g_SetMaterial(view.backdrop, nullptr, nullptr);
+            const Color dark{0.0f, 0.0f, 0.0f, std::clamp(kBurstBackdropAlpha, 0.0f, 1.0f)};
+            g_SetColor(view.backdrop, &dark, nullptr);
+            g_SetEnabled(view.backdrop, true, nullptr);
+        }
+
+        bool PrepareBurstEnergy(Row& row, void* object, void* button, void* defaultMask, void* mask, bool specialMask, void* parent)
         {
             auto& view = row.energy;
             if (view.avatarGuid == row.guid)
             {
-                // The tint and artwork belong to this avatar. Menu transitions can replace
-                // its native mask without requiring a new clone.
-                if (Alive(view.mask) && (view.sourceMask == mask || Alive(g_Transform(view.mask, nullptr))))
+                // The tint and artwork belong to this avatar. Keep a cached special-energy
+                // clone when switching on-field clears the native decorator, while allowing
+                // an upgrade from the generic fallback mask once the special mask appears.
+                const bool upgradeToSpecial = specialMask && !view.usingSpecialMask;
+                if (!upgradeToSpecial && Alive(view.mask) &&
+                    (view.sourceMask == mask || Alive(g_Transform(view.mask, nullptr))))
                 {
-                    view.sourceMask = mask;
+                    if (specialMask == view.usingSpecialMask) view.sourceMask = mask;
                     return true;
                 }
-                if (!view.mask && view.sourceMask == mask) return false;
+                if (!upgradeToSpecial && !view.mask && view.sourceMask == mask) return false;
             }
             RemoveBurstEnergy(view);
+            row.qTrack.tintGuid = 0;
 
             void* sourceTransform = g_Transform(mask, nullptr);
             if (!Alive(sourceTransform)) return false;
@@ -1212,6 +1364,7 @@ namespace SkillCooldown
                 nativeRect.width <= 0 || nativeRect.height <= 0) return false;
             view.sourceMask = mask;
             view.avatarGuid = row.guid;
+            view.usingSpecialMask = specialMask;
 
             // Instantiate the native charge artwork, separate from the battle button.
             view.mask = CloneOverlay(mask, parent, row.qTrack.label);
@@ -1223,6 +1376,7 @@ namespace SkillCooldown
             void* imageType = Read<void*>(reinterpret_cast<void*>(g_Base), g_Native->ChargeImageType);
             void* images = imageType ? g_GetChildComponents(fillObject, imageType, true, nullptr) : nullptr;
             const auto count = images ? Read<uintptr_t>(images, 0x18) : 0;
+            float bestChroma = -1.0f;
             for (uintptr_t i = 0; i < count; ++i)
             {
                 void* image = Read<void*>(images, 0x20 + i * sizeof(void*));
@@ -1230,13 +1384,14 @@ namespace SkillCooldown
                 Rect part{};
                 float depth = 0;
                 if (!g_GetEnabled(image, nullptr) || !ImageBounds(image, transform, part, depth)) continue;
-                // Keep the native element hue and transparent details. Lift visible layers once per clone.
+                // Preserve the native burst-ready fill's exact Graphic.color (RGB & alpha), sprite, and material.
                 Color tint{};
-                std::memcpy(&tint, static_cast<const uint8_t*>(image) + 0x24, sizeof(tint));
-                if (tint.a > 0 && tint.a < 1)
+                float chroma = 0;
+                if (ReadChromaticColor(image, tint, chroma) && chroma > bestChroma)
                 {
-                    tint.a += (1.0f - tint.a) * 0.35f;
-                    g_SetColor(image, &tint, nullptr);
+                    bestChroma = chroma;
+                    view.elementColor = ClampColor(tint);
+                    view.hasElementColor = true;
                 }
                 auto& artwork = view.artwork;
                 if (artwork.width == 0)
@@ -1258,8 +1413,12 @@ namespace SkillCooldown
             {
                 RemoveOverlay(view.mask);
                 view.mask = nullptr;
+                view.hasElementColor = false;
+                view.usingSpecialMask = false;
                 return false;
             }
+            ReadNativeElementColor(button, defaultMask, imageType, view);
+            PrepareBurstBackdrop(row, object, defaultMask, imageType, parent);
             g_SetEnabled(view.mask, true, nullptr);
             return true;
         }
@@ -1295,13 +1454,38 @@ namespace SkillCooldown
             const Vec3 scale{bounds.width * fillInset / artwork.width, bounds.height * fillInset / artwork.height, 1};
             g_SetScale(transform, &scale, nullptr);
             AlignBurstArtwork(transform, artwork, view.artworkDepth, parent, centre);
+            if (Alive(view.backdrop))
+            {
+                void* backdropTransform = g_Transform(view.backdrop, nullptr);
+                const Vec3 unit{1, 1, 1};
+                g_SetScale(backdropTransform, &unit, nullptr);
+                const float diameter = std::min(bounds.width, bounds.height) * fillInset;
+                g_SetSize(backdropTransform, {diameter, diameter}, nullptr);
+                Rect backdropArtwork{};
+                float backdropDepth = 0;
+                if (ImageBounds(view.backdrop, backdropTransform, backdropArtwork, backdropDepth) &&
+                    backdropArtwork.width > 0 && backdropArtwork.height > 0)
+                {
+                    const Vec3 backdropScale{bounds.width * fillInset / backdropArtwork.width,
+                        bounds.height * fillInset / backdropArtwork.height, 1};
+                    g_SetScale(backdropTransform, &backdropScale, nullptr);
+                    AlignBurstArtwork(backdropTransform, backdropArtwork, backdropDepth, parent, centre);
+                }
+                else
+                {
+                    GuardRemoveOverlay(view.backdrop);
+                    view.backdrop = nullptr;
+                    view.backdropVisible = false;
+                }
+            }
             view.trackRing = track.ring;
             view.trackRevision = track.placement.revision;
             return true;
         }
 
-        float ReadBurstEnergy(Row::EnergySample& sample, void* component, void* skill)
+        float ReadBurstEnergy(Row::EnergySample& sample, void* component, void* skill, bool& ready)
         {
+            ready = false;
             if (!component || !skill || g_EnergyFault) return -1.0f;
             const auto& layout = g_Native->layout;
             void* config = Read<void*>(skill, layout.SkillConfig);
@@ -1311,12 +1495,16 @@ namespace SkillCooldown
             const bool special = type == mavuika || type == skirk;
             if (!special && (type || Read<int>(config, layout.OtherSpecialEnergyType)))
                 return -1.0f;
+            const float readyThreshold = special ? 0.4999f : 0.9999f;
             // A redirected ordinary getter can depend on additional state.
             if (!special && Read<uint8_t>(reinterpret_cast<void*>(g_Base), layout.BurstEnergyRedirectFlag))
             {
                 sample.properties = nullptr;
+                sample.type = 0;
                 const float ratio = g_GetBurstEnergy(component, nullptr);
-                return std::isfinite(ratio) ? std::clamp(ratio, 0.0f, 1.0f) : -1.0f;
+                const float clamped = std::isfinite(ratio) ? std::clamp(ratio, 0.0f, 1.0f) : -1.0f;
+                ready = clamped >= readyThreshold;
+                return clamped;
             }
             const auto* props = Read<const uint8_t*>(component, layout.FightProperties);
             if (!props) return special ? -1.0f : 0.0f;
@@ -1325,10 +1513,15 @@ namespace SkillCooldown
             if (!special) std::memcpy(&capacity, props + layout.EnergyCapacity, sizeof(capacity));
             if (props == sample.properties && type == sample.type &&
                 !std::memcmp(&current, &sample.current, sizeof(current)) &&
-                !std::memcmp(&capacity, &sample.capacity, sizeof(capacity))) return sample.ratio;
+                !std::memcmp(&capacity, &sample.capacity, sizeof(capacity)))
+            {
+                ready = sample.ratio >= readyThreshold;
+                return sample.ratio;
+            }
             const float ratio = special ? g_DecodeFloat(&current, nullptr) / (type == mavuika ? 200.0f : 100.0f)
                                         : g_GetBurstEnergy(component, nullptr);
             sample = {props, type, std::isfinite(ratio) ? std::clamp(ratio, 0.0f, 1.0f) : -1.0f, current, capacity};
+            ready = sample.ratio >= readyThreshold;
             return sample.ratio;
         }
 
@@ -1338,12 +1531,13 @@ namespace SkillCooldown
             g_EnergyFault = true;
         }
 
-        float GuardReadBurstEnergy(Row::EnergySample& sample, void* component, void* skill)
+        float GuardReadBurstEnergy(Row::EnergySample& sample, void* component, void* skill, bool& ready)
         {
-            __try { return ReadBurstEnergy(sample, component, skill); }
+            __try { return ReadBurstEnergy(sample, component, skill, ready); }
             __except (EXCEPTION_EXECUTE_HANDLER)
             {
                 StopBurstEnergy();
+                ready = false;
                 return -1.0f;
             }
         }
@@ -1353,11 +1547,38 @@ namespace SkillCooldown
             const auto& track = row.qTrack;
             if (!Alive(track.ring) || !Alive(parent)) return false;
             void* button = Read<void*>(object, 0x50); // MonoTeamBtn._energySkillButton
-            void* mask = Alive(button) ? Read<void*>(button, 0x58) : nullptr; // MonoBaseSkillBtn._progressFill
+            void* defaultMask = Alive(button) ? Read<void*>(button, 0x58) : nullptr; // MonoBaseSkillBtn._progressFill
             auto& view = row.energy;
+            void* mask = defaultMask;
+            bool specialMask = false;
+            // Mavuika (type == 1) replaces _progressFill with NMGEHELCGJL.FMKGDNNDLCG (+0x38 on CN & OS 7.2).
+            if (row.sample.type == 1 && Alive(button) && Alive(defaultMask))
+            {
+                void* decorator = Read<void*>(button, 0x128); // MonoBaseSkillBtn.IPPKJOALFMP
+                void* candidate = decorator ? Read<void*>(decorator, 0x38) : nullptr;
+                if (Alive(candidate) && candidate != defaultMask && candidate != view.failedSpecialMask &&
+                    g_GameObject(candidate, nullptr) != g_GameObject(button, nullptr) &&
+                    Read<int>(candidate, 0x4C) == Read<int>(defaultMask, 0x4C))
+                {
+                    mask = candidate;
+                    specialMask = true;
+                }
+            }
             if (!Alive(mask) || (view.sourceMask != mask &&
                 g_GameObject(mask, nullptr) == g_GameObject(button, nullptr))) return false;
-            if (!PrepareBurstEnergy(row, mask, parent)) return false;
+            if (!PrepareBurstEnergy(row, object, button, defaultMask, mask, specialMask, parent))
+            {
+                if (!specialMask) return false;
+                void* failedSpecial = mask;
+                if (!Alive(defaultMask) ||
+                    g_GameObject(defaultMask, nullptr) == g_GameObject(button, nullptr) ||
+                    !PrepareBurstEnergy(row, object, button, defaultMask, defaultMask, false, parent))
+                {
+                    view.failedSpecialMask = failedSpecial;
+                    return false;
+                }
+                view.failedSpecialMask = failedSpecial;
+            }
             if (view.trackRing != track.ring || view.trackRevision != track.placement.revision)
             {
                 if (!PlaceBurstEnergy(view, parent, track)) return false;
@@ -1424,12 +1645,17 @@ namespace SkillCooldown
                     icon.ring = row.qTrack.ring;
                     icon.revision = row.qTrack.placement.revision;
                 }
-                const float alpha = cooling ? 0.30f : 0.95f;
-                if (icon.alpha != alpha)
+                Color raw{};
+                Rgba target{1, 1, 1, 1};
+                if (ReadGraphicColor(source, raw) && raw.a > 0.01f)
+                    target = ClampColor(raw);
+                if (cooling) target.a = std::clamp(target.a * kBurstIconCoolingAlpha, 0.0f, 1.0f);
+                if (icon.color.r != target.r || icon.color.g != target.g ||
+                    icon.color.b != target.b || icon.color.a != target.a)
                 {
-                    const Color white{1, 1, 1, alpha};
-                    g_SetColor(icon.image, &white, nullptr);
-                    icon.alpha = alpha;
+                    const Color color{target.r, target.g, target.b, target.a};
+                    g_SetColor(icon.image, &color, nullptr);
+                    icon.color = target;
                 }
                 return true;
             }
@@ -1437,44 +1663,70 @@ namespace SkillCooldown
         }
 
         void UpdateBurstOverlay(Row& row, void* object, const RowGeometry& geometry,
-                                float cooldown, float energy, bool alwaysShowIcon, bool& ringSetupAvailable)
+                                float cooldown, float energy, bool energyReady, bool alwaysShowIcon, bool& ringSetupAvailable)
         {
             __try
             {
-                if (g_EnergyFault && row.energy.mask) RemoveBurstEnergy(row.energy);
+                if (g_EnergyFault && (row.energy.mask || row.energy.backdrop)) RemoveBurstEnergy(row.energy);
                 const bool nativeIcon = (energy >= 0 || alwaysShowIcon) &&
                     NativeBurstReadyVisible(object, geometry.parent);
                 const bool showEnergy = energy >= 0 && !nativeIcon;
                 const bool showIcon = alwaysShowIcon && !nativeIcon;
                 void* previousTrack = row.qTrack.label;
+                void* previousBackdrop = row.energy.backdrop;
                 void* previousFill = row.energy.mask;
                 void* previousIcon = row.icon.image;
                 const bool prepared = (cooldown >= 0 || showEnergy || showIcon) &&
-                    GuardPrepareCooldownTrack(row.qTrack, row.q, object, geometry.parent, geometry.q, ringSetupAvailable);
+                    GuardPrepareCooldownTrack(row.qTrack, object, geometry.parent, geometry.q, ringSetupAvailable);
                 const bool visible = prepared && showEnergy && UpdateBurstFill(row, object, geometry.parent, energy);
-                const bool iconVisible = prepared && showIcon && PrepareBurstIcon(row, object, geometry.parent, cooldown >= 0);
-                // Restore draw order only when a new sibling was instantiated.
-                if (previousTrack != row.qTrack.label && previousFill == row.energy.mask && Alive(row.energy.mask))
+                const bool iconVisible = prepared && showIcon &&
+                    PrepareBurstIcon(row, object, geometry.parent, cooldown >= 0);
+                // Restore draw order only when a new sibling was instantiated:
+                // qTrack < backdrop < energy fill < burst icon < Q timer text.
+                const bool trackCreated = previousTrack != row.qTrack.label;
+                const bool backdropCreated = previousBackdrop != row.energy.backdrop;
+                const bool fillCreated = previousFill != row.energy.mask;
+                const bool iconCreated = previousIcon != row.icon.image;
+                if (trackCreated && !backdropCreated && Alive(row.energy.backdrop))
+                    g_SetAsLastSibling(g_Transform(row.energy.backdrop, nullptr), nullptr);
+                if ((trackCreated || backdropCreated) && Alive(row.energy.mask))
                     g_SetAsLastSibling(g_Transform(row.energy.mask, nullptr), nullptr);
-                if ((previousTrack != row.qTrack.label || previousFill != row.energy.mask) &&
-                    Alive(row.icon.image) && previousIcon == row.icon.image)
+                if ((trackCreated || backdropCreated || fillCreated) && Alive(row.icon.image))
                     g_SetAsLastSibling(g_Transform(row.icon.image, nullptr), nullptr);
-                if ((previousFill != row.energy.mask || previousTrack != row.qTrack.label ||
-                    previousIcon != row.icon.image) && Alive(row.q.text))
+                if ((trackCreated || backdropCreated || fillCreated || iconCreated) && Alive(row.q.text))
                     g_SetAsLastSibling(g_Transform(row.q.text, nullptr), nullptr);
                 // An inverted mask at zero fills the entire track after cooldown.
                 const float track = cooldown >= 0 ? cooldown : (visible || iconVisible ? 0.0f : -1.0f);
                 ShowCooldownTrack(row.qTrack, prepared ? track : -1.0f);
-                SetOverlayVisible(row.energy.mask, row.energy.visible, visible && row.qTrack.visible);
+                if (Alive(row.qTrack.image))
+                {
+                    const int wantTintMode = (visible && energyReady) ? (cooldown >= 0 ? 1 : 2) : 0;
+                    const uint64_t wantGuid = wantTintMode ? row.guid : 0;
+                    if (row.qTrack.tintMode != wantTintMode || row.qTrack.tintGuid != wantGuid)
+                    {
+                        Color ringColor = kTrackDefaultColor;
+                        if (wantTintMode)
+                        {
+                            const Rgba c = row.energy.hasElementColor ? row.energy.elementColor : Rgba{1.0f, 1.0f, 1.0f, 1.0f};
+                            const float alpha = wantTintMode == 1 ? std::clamp(kBurstFullRingCoolingAlpha, 0.0f, 1.0f) : c.a;
+                            ringColor = {c.r, c.g, c.b, alpha};
+                        }
+                        g_SetColor(row.qTrack.image, &ringColor, nullptr);
+                        row.qTrack.tintMode = wantTintMode;
+                        row.qTrack.tintGuid = wantGuid;
+                    }
+                }
+                const bool showFill = visible && row.qTrack.visible;
+                SetOverlayVisible(row.energy.backdrop, row.energy.backdropVisible, showFill && Alive(row.energy.backdrop));
+                SetOverlayVisible(row.energy.mask, row.energy.visible, showFill);
                 SetOverlayVisible(row.icon.image, row.icon.visible, iconVisible && row.qTrack.visible);
             }
             __except (EXCEPTION_EXECUTE_HANDLER)
             {
                 StopBurstEnergy();
                 RemoveBurstEnergy(row.energy);
-                GuardRemoveOverlay(row.icon.image);
-                row.icon = {};
-                UpdateCooldownTrack(row.qTrack, row.q, object, geometry.parent, geometry.q, cooldown, ringSetupAvailable);
+                RemoveBurstIcon(row.icon);
+                UpdateCooldownTrack(row.qTrack, object, geometry.parent, geometry.q, cooldown, ringSetupAvailable);
             }
         }
 
@@ -1508,7 +1760,7 @@ namespace SkillCooldown
             if (settings.elementalBurst && ReadCooldown(qState, row.qSample, display.q))
                 Format(display.q, row.qSample, display.qText);
             if (settings.burstEnergy)
-                display.energy = GuardReadBurstEnergy(row.sample, component, qState);
+                display.energy = GuardReadBurstEnergy(row.sample, component, qState, display.energyReady);
             return display;
         }
 
@@ -1522,12 +1774,12 @@ namespace SkillCooldown
             // Both labels are children of the row, so a natively hidden Q
             // button or swap-CD parent cannot hide our cooldown label.
             const bool visibleE = UpdateTimer(row.e, display.e, display.eText, object, parent, geometry.e, ringSetupAvailable);
-            UpdateCooldownTrack(row.eTrack, row.e, object, parent, geometry.e, visibleE ? display.e.fraction : -1.0f, ringSetupAvailable);
+            UpdateCooldownTrack(row.eTrack, object, parent, geometry.e, visibleE ? display.e.fraction : -1.0f, ringSetupAvailable);
             if (!visibleE || !display.showCharges || !GuardShowCharges(&row.charges, &row.e, &display.e))
                 HideCharges(row.charges);
             const bool visibleQ = UpdateTimer(row.q, display.q, display.qText, object, parent, geometry.q, ringSetupAvailable);
             UpdateBurstOverlay(row, object, geometry, visibleQ ? display.q.fraction : -1.0f, display.energy,
-                display.alwaysShowBurstIcon, ringSetupAvailable);
+                display.energyReady, display.alwaysShowBurstIcon, ringSetupAvailable);
         }
 
         void UpdateView(void* object, Row& row)
@@ -1550,8 +1802,9 @@ namespace SkillCooldown
             AdoptRow(object, row, guid);
             RenderRow(object, row, ReadRowDisplay(row, component, settings));
             row.pendingSpriteButton = (row.e.failedTemplate || row.q.failedTemplate ||
-                (row.energy.sourceMask && !row.energy.mask) || row.eTrack.failedTemplate ||
-                row.qTrack.failedTemplate || row.icon.failedSprite) ? Read<void*>(object, 0x50) : nullptr;
+                (row.energy.sourceMask && !row.energy.mask) || row.energy.failedSpecialMask ||
+                row.eTrack.failedTemplate || row.qTrack.failedTemplate ||
+                row.icon.failedSprite) ? Read<void*>(object, 0x50) : nullptr;
         }
 
         void GuardRemove(TextView* view)
@@ -1573,8 +1826,7 @@ namespace SkillCooldown
             RemoveCooldownTrack(row->eTrack);
             RemoveCooldownTrack(row->qTrack);
             RemoveBurstEnergy(row->energy);
-            GuardRemoveOverlay(row->icon.image);
-            row->icon = {};
+            RemoveBurstIcon(row->icon);
             GuardRemove(&row->e);
             GuardRemove(&row->q);
         }
@@ -1807,7 +2059,7 @@ namespace SkillCooldown
         LOAD(SetText, g_SetText); LOAD(SetAlignment, g_Alignment); LOAD(SetRaycast, g_SetRaycast);
         LOAD(FindTransform, g_FindTransform); LOAD(ComponentByType, g_ComponentByType);
         LOAD(ComponentByName, g_ComponentByName); LOAD(SetMaskFill, g_SetMaskFill);
-        LOAD(ConcatStrings, g_Concat); LOAD(SetColor, g_SetColor);
+        LOAD(ConcatStrings, g_Concat); LOAD(SetColor, g_SetColor); LOAD(SetMaterial, g_SetMaterial);
         LOAD(GetBurstEnergy, g_GetBurstEnergy); LOAD(GetChildComponents, g_GetChildComponents);
         LOAD(IsEnergySkillButtonActive, g_IsEnergySkillButtonActive); LOAD(GetCanvasGroupAlpha, g_GetCanvasGroupAlpha);
         LOAD(GetIconSprite, g_GetIconSprite); LOAD(SetIconSprite, g_SetIconSprite);

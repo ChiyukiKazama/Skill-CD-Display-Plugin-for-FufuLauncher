@@ -39,6 +39,7 @@ namespace Patterns
         Method SetMaskFill;
         Method ConcatStrings;
         Method SetColor;
+        Method SetMaterial;
         Method BindTeam;
         Method UpdateTeam;
         Method SetupRow;
@@ -100,6 +101,7 @@ namespace Patterns
         {0x1A335B40, "56 48 83 EC 20 48 89 CE 48 83 C1 50 45 31 C0 45 31 C9 E8 49 62 5B FA 84 C0 74 07 C6 86 30 01 00"}, // SetMaskFill
         {0x19A8D050, "55 41 57 41 56 41 54 56 57 53 48 83 EC 30 48 8D 6C 24 30 48 C7 45 F8 FE FF FF FF 48 89 D6 48 85"}, // ConcatStrings
         {0x1A310410, "56 57 48 83 EC 48 48 89 CE 0F 10 02 F3 0F 10 49 24 0F 2E C8 75 38 7A 36 F3 0F 10 4E 28 F3 0F 16"}, // SetColor
+        {0x1A310C30, "48 83 EC 28 4C 8B 41 18 48 89 D0 4C 09 C0 75 05 48 83 C4 28 C3 48 85 D2 74 0C 4D 85 C0 74 15 49"}, // SetMaterial
         {0x8A2DB60, "41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 38 4D 89 CC 44 89 C5 48 89 D6 49 89 CD 0F B6 9C 24"}, // BindTeam
         {0x8761C80, "56 57 48 83 EC 28 48 89 CE 80 3D 6C DB 0A FD 00 0F 85 B7 02 00 00 80 3D 06 3A 07 FD 00 0F 85 D6"}, // UpdateTeam
         {0xE76F2B0, "56 57 53 48 83 EC 20 49 89 D0 48 89 CE 80 3D DB 1C 08 F7 00 0F 85 A2 00 00 00 4C 89 86 78 01 00"}, // SetupRow
@@ -158,6 +160,7 @@ namespace Patterns
         {0x1A367C80, "56 48 83 EC 20 48 89 CE 48 83 C1 50 45 31 C0 45 31 C9 E8 89 3A 59 FA 84 C0 74 07 C6 86 30 01 00"}, // SetMaskFill
         {0x19AC0000, "55 41 57 41 56 41 54 56 57 53 48 83 EC 30 48 8D 6C 24 30 48 C7 45 F8 FE FF FF FF 48 89 D6 48 85"}, // ConcatStrings
         {0x1A3424D0, "56 57 48 83 EC 48 48 89 CE 0F 10 02 F3 0F 10 49 24 0F 2E C8 75 38 7A 36 F3 0F 10 4E 28 F3 0F 16"}, // SetColor
+        {0x1A342CF0, "48 83 EC 28 4C 8B 41 18 48 89 D0 4C 09 C0 75 05 48 83 C4 28 C3 48 85 D2 74 0C 4D 85 C0 74 15 49"}, // SetMaterial
         {0x8761900, "41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 38 4D 89 CC 44 89 C5 48 89 D6 49 89 CD 0F B6 9C 24"}, // BindTeam
         {0x8A5C300, "56 57 48 83 EC 28 48 89 CE 80 3D 96 99 DC FC 00 0F 85 B7 02 00 00 80 3D D7 A6 D9 FC 00 0F 85 D6"}, // UpdateTeam
         {0xE7781E0, "56 57 53 48 83 EC 20 49 89 D0 48 89 CE 80 3D F5 CE 09 F7 00 0F 85 A2 00 00 00 4C 89 86 78 01 00"}, // SetupRow
