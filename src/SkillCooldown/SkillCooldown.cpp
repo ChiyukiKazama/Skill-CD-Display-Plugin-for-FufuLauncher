@@ -275,7 +275,7 @@ namespace SkillCooldown
             if (!object) return nullptr;
             auto* klass = Read<void*>(object, 0);
             if (!klass) return nullptr;
-            // The verified 7.2 binaries use 8-byte code entries in the IL2CPP vtable.
+            // The verified 7.3 binaries use 8-byte code entries in the IL2CPP vtable.
             auto address = Read<uintptr_t>(klass, g_Native->layout.VTable + slot * sizeof(void*));
             if (address < g_Base || address >= g_End) return nullptr;
             return reinterpret_cast<T>(address);
@@ -808,7 +808,7 @@ namespace SkillCooldown
                 return false;
             void* button = g_ChargeSources[maximum];
             if (!Alive(button)) return false;
-            void* panel = Read<void*>(button, 0xD8); // MonoBaseSkillBtn.EGHGGFHBNPN
+            void* panel = Read<void*>(button, 0xD8); // MonoBaseSkillBtn.DDILMILCOEE
             if (!Alive(panel)) return false;
             // The native charge builder selects skillPointPanels[maximum - 2]. Each
             // entry contains the original diamond sprites and their layout.
@@ -1310,7 +1310,7 @@ namespace SkillCooldown
                     if (Alive(bestSprite)) return bestSprite;
                 }
             }
-            // 3) Fallback: MonoTeamBtn._talentCDBgImage (+0xD0 on CN & OS 7.2) is a guaranteed circular disc Image.
+            // 3) Fallback: MonoTeamBtn._talentCDBgImage (+0xD0 on CN & OS 7.3) is a guaranteed circular disc Image.
             void* talentBg = Alive(object) ? Read<void*>(object, 0xD0) : nullptr;
             void* talentSprite = Alive(talentBg) ? g_GetIconSprite(talentBg, nullptr) : nullptr;
             return Alive(talentSprite) ? talentSprite : nullptr;
@@ -1449,7 +1449,7 @@ namespace SkillCooldown
 
             void* transform = g_Transform(view.mask, nullptr);
             const auto& artwork = view.artwork;
-            // Fit the inner edge of the 7.2 ring, allowing for both the sprite padding and the stroke.
+            // Fit the inner edge of the 7.3 ring, allowing for both the sprite padding and the stroke.
             constexpr float fillInset = 0.65f;
             const Vec3 scale{bounds.width * fillInset / artwork.width, bounds.height * fillInset / artwork.height, 1};
             g_SetScale(transform, &scale, nullptr);
@@ -1497,7 +1497,7 @@ namespace SkillCooldown
                 return -1.0f;
             const float readyThreshold = special ? 0.4999f : 0.9999f;
             // A redirected ordinary getter can depend on additional state.
-            if (!special && Read<uint8_t>(reinterpret_cast<void*>(g_Base), layout.BurstEnergyRedirectFlag))
+            if (!special && Read<uint8_t>(reinterpret_cast<void*>(g_Base), layout.BurstEnergyRedirectFlag) == 1)
             {
                 sample.properties = nullptr;
                 sample.type = 0;
@@ -1551,11 +1551,11 @@ namespace SkillCooldown
             auto& view = row.energy;
             void* mask = defaultMask;
             bool specialMask = false;
-            // Mavuika (type == 1) replaces _progressFill with NMGEHELCGJL.FMKGDNNDLCG (+0x38 on CN & OS 7.2).
+            // Mavuika (type == 1) replaces _progressFill with the active decorator mask (CN +0x10, OS +0x38).
             if (row.sample.type == 1 && Alive(button) && Alive(defaultMask))
             {
-                void* decorator = Read<void*>(button, 0x128); // MonoBaseSkillBtn.IPPKJOALFMP
-                void* candidate = decorator ? Read<void*>(decorator, 0x38) : nullptr;
+                void* decorator = Read<void*>(button, 0x128); // MonoBaseSkillBtn.DCMINPDDNEG
+                void* candidate = decorator ? Read<void*>(decorator, g_Native->layout.SpecialEnergyMask) : nullptr;
                 if (Alive(candidate) && candidate != defaultMask && candidate != view.failedSpecialMask &&
                     g_GameObject(candidate, nullptr) != g_GameObject(button, nullptr) &&
                     Read<int>(candidate, 0x4C) == Read<int>(defaultMask, 0x4C))
@@ -2039,7 +2039,7 @@ namespace SkillCooldown
         g_Base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
         if (!g_Base || !ImageMatches(executableName))
         {
-            Support::Log("Inactive: skill cooldown functions require a verified CN or OS 7.2 image and layout.");
+            Support::Log("Inactive: skill cooldown functions require a verified CN or OS 7.3 image and layout.");
             return false;
         }
         bool valid = true;
