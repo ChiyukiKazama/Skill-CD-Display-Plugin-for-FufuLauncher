@@ -68,7 +68,6 @@ namespace Patterns
         Method SetAnchorMax;
         Method SetPivot;
         Method SetText;
-        Method SetAlignment;
         Method SetRaycast;
         Method SetActive;
         Method IsEnergySkillButtonActive;
@@ -129,7 +128,6 @@ namespace Patterns
         {0x150E5A20, "48 83 EC 28 48 8D 44 24 20 48 89 10 48 89 C2 E8 CC 98 3E EB 90 48 83 C4 28 C3 66 0F 1F 44 00 00"}, // SetAnchorMax
         {0x150E5CA0, "48 83 EC 28 48 8D 44 24 20 48 89 10 48 89 C2 E8 4C B1 3E EB 90 48 83 C4 28 C3 66 0F 1F 44 00 00"}, // SetPivot
         {0xE52B970, "56 57 53 48 83 EC 20 48 8D B9 18 01 00 00 48 85 D2 74 58 83 7A 10 00 48 8B 81 18 01 00 00 74 52"}, // SetText
-        {0xE52B940, "39 91 F0 00 00 00 75 01 C3 89 91 F0 00 00 00 E9 4C E4 FF FF 66 66 66 2E 0F 1F 84 00 00 00 00 00"}, // SetAlignment
         {0x151A85C0, "88 51 34 C3 66 66 66 2E 0F 1F 84 00 00 00 00 00 8A 41 50 C3 66 66 66 2E 0F 1F 84 00 00 00 00 00"}, // SetRaycast
         {0x4C95C0, "48 89 5C 24 08 57 48 83 EC 20 0F B6 FA 48 8B D9 48 85 C9 74 22 E8 36 36 00 00 48 85 C0 74 18 40"}, // SetActive
         {0xBF54F70, "56 48 83 EC 20 48 89 CA 80 3D DE 83 73 F9 01 74 62 48 8B 72 50 48 85 F6 74 42 48 83 7E 10 00 74"}, // IsEnergySkillButtonActive
@@ -188,7 +186,6 @@ namespace Patterns
         {0x150F2F40, "48 83 EC 28 48 8D 44 24 20 48 89 10 48 89 C2 E8 4C 41 3D EB 90 48 83 C4 28 C3 66 0F 1F 44 00 00"}, // SetAnchorMax
         {0x150F31C0, "48 83 EC 28 48 8D 44 24 20 48 89 10 48 89 C2 E8 5C 59 3D EB 90 48 83 C4 28 C3 66 0F 1F 44 00 00"}, // SetPivot
         {0xE523A50, "56 57 53 48 83 EC 20 48 8D B9 18 01 00 00 48 85 D2 74 58 83 7A 10 00 48 8B 81 18 01 00 00 74 52"}, // SetText
-        {0xE523A30, "39 91 E8 00 00 00 75 01 C3 89 91 E8 00 00 00 E9 DC E7 FF FF 66 66 66 2E 0F 1F 84 00 00 00 00 00"}, // SetAlignment
         {0x151B57F0, "88 51 34 C3 66 66 66 2E 0F 1F 84 00 00 00 00 00 8A 41 50 C3 66 66 66 2E 0F 1F 84 00 00 00 00 00"}, // SetRaycast
         {0x4C12D0, "48 89 5C 24 08 57 48 83 EC 20 0F B6 FA 48 8B D9 48 85 C9 74 22 E8 26 36 00 00 48 85 C0 74 18 40"}, // SetActive
         {0xBF50BC0, "56 48 83 EC 20 48 89 CA 80 3D 1E A3 77 F9 01 74 62 48 8B 72 50 48 85 F6 74 42 48 83 7E 10 00 74"}, // IsEnergySkillButtonActive

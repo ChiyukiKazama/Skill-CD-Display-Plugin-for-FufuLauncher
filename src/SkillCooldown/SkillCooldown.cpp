@@ -63,7 +63,6 @@ namespace SkillCooldown
         using SetVec3 = void(__fastcall*)(void*, const Vec3*, void*);
         using SetVec2 = void(__fastcall*)(void*, Vec2, void*);
         using SetObject = void(__fastcall*)(void*, void*, void*);
-        using SetAlignment = void(__fastcall*)(void*, int, void*);
         using SetupCharges = void(__fastcall*)(void*, int, void*);
         using FindTransform = void*(__fastcall*)(void*, void*, void*);
         using ComponentByType = void*(__fastcall*)(void*, void*);
@@ -93,7 +92,6 @@ namespace SkillCooldown
         SetVec3 g_SetPosition = nullptr, g_SetAnchoredPosition3D = nullptr, g_SetScale = nullptr;
         SetVec2 g_SetSize = nullptr, g_AnchorMin = nullptr, g_AnchorMax = nullptr, g_Pivot = nullptr;
         SetObject g_SetText = nullptr;
-        SetAlignment g_Alignment = nullptr;
         SetupCharges g_SetupCharges = nullptr;
         FindTransform g_FindTransform = nullptr;
         ComponentByType g_ComponentByType = nullptr;
@@ -563,7 +561,7 @@ namespace SkillCooldown
             RemoveText(view);
             view.text = CloneOverlay(source, parent, source);
             if (!view.text) { view.failedTemplate = source; return false; }
-            g_Alignment(view.text, 4, nullptr); // MiddleCenter, inherited native font/material.
+            // Keep the swap timer's native alignment and font size on the clone.
             g_SetEnabled(view.text, true, nullptr);
             // The clone has its own visibility, independent of the swap label's tint.
             const Color white{1, 1, 1, 1};
@@ -2056,7 +2054,7 @@ namespace SkillCooldown
         LOAD(TransformPoint, g_TransformPoint); LOAD(SetScale, g_SetScale); LOAD(SetSize, g_SetSize);
         LOAD(InverseTransformPoint, g_InversePoint);
         LOAD(SetAnchorMin, g_AnchorMin); LOAD(SetAnchorMax, g_AnchorMax); LOAD(SetPivot, g_Pivot);
-        LOAD(SetText, g_SetText); LOAD(SetAlignment, g_Alignment); LOAD(SetRaycast, g_SetRaycast);
+        LOAD(SetText, g_SetText); LOAD(SetRaycast, g_SetRaycast);
         LOAD(FindTransform, g_FindTransform); LOAD(ComponentByType, g_ComponentByType);
         LOAD(ComponentByName, g_ComponentByName); LOAD(SetMaskFill, g_SetMaskFill);
         LOAD(ConcatStrings, g_Concat); LOAD(SetColor, g_SetColor); LOAD(SetMaterial, g_SetMaterial);
